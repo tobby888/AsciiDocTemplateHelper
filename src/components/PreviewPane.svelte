@@ -1,1054 +1,715 @@
 <script lang="ts">
-  import type { SampleDocument } from '../lib/sampleContent';
-  import type { CustomRole, SampleStyle, SystemFontFamily, ThemeConfig } from '../lib/types';
-  import { sanitizeRoleName } from '../lib/yamlGenerator';
+  import * as pdfjsLib from 'pdfjs-dist';
+  import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
+  import { onDestroy, onMount, tick } from 'svelte';
+  import {
+    compilePreviewPdf,
+    detectPreviewEngines,
+    openPreviewPdfExternal,
+    saveCompiledPdf,
+  } from '../lib/tauriBridge';
+  import type {
+    CompilePreviewResult,
+    PreviewEngineChoice,
+    PreviewEnginesInfo,
+    SampleStyle,
+    ThemeConfig,
+  } from '../lib/types';
+
+  pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
 
   interface Props {
     config: ThemeConfig;
-    sample: SampleDocument;
     sampleStyle: SampleStyle;
-    systemFonts: SystemFontFamily[];
+    themeYaml: string;
+    sampleAdoc: string;
+    latexSource: string;
+    computedFontsDir: string;
     onStyleChange: (style: SampleStyle) => void;
     onRandomize: () => void;
+    onNotify: (msg: string) => void;
   }
 
-  let { config, sample, sampleStyle, systemFonts, onStyleChange, onRandomize }: Props = $props();
+  let {
+    config,
+    sampleStyle,
+    themeYaml,
+    sampleAdoc,
+    latexSource,
+    computedFontsDir,
+    onStyleChange,
+    onRandomize,
+    onNotify,
+  }: Props = $props();
 
-  let zoom = $state(0.86);
+  let engines = $state<PreviewEnginesInfo | null>(null);
+  let selectedEngine = $state<PreviewEngineChoice>('auto');
+  let autoCompile = $state(true);
 
-  function fontCss(family: string, fallback = 'sans-serif'): string {
-    const found = systemFonts.find((f) => f.family.toLowerCase() === family.toLowerCase());
-    if (found) return `${found.cssFamily}, ${fallback}`;
-    return `"${family}", ${fallback}`;
-  }
+  let compiling = $state(false);
+  let compileError = $state<string | null>(null);
+  let compileResult = $state<CompilePreviewResult | null>(null);
+  let showLogs = $state(false);
 
-  const baseFontStack = $derived.by(() => {
-    const fbs = config.fonts.fallbackFamilies.map((f) => `"${f}"`).join(', ');
-    return `${fontCss(config.fonts.baseFamily)}${fbs ? `, ${fbs}` : ''}, sans-serif`;
-  });
+  let zoom = $state(1.0);
+  let pageCount = $state(0);
+  let pagesContainer: HTMLDivElement | null = $state(null);
+  let stageEl: HTMLDivElement | null = $state(null);
 
-  const headingFontStack = $derived.by(() => {
-    const fam = config.fonts.headingFollowBase
-      ? config.fonts.baseFamily
-      : config.fonts.headingFamily || config.fonts.baseFamily;
-    return `${fontCss(fam)}, ${baseFontStack}`;
-  });
+  let pdfDoc: pdfjsLib.PDFDocumentProxy | null = null;
+  let pdfLoadingTask: pdfjsLib.PDFDocumentLoadingTask | null = null;
+  let compileSeq = 0;
+  let renderSeq = 0;
+  let debounceTimer: ReturnType<typeof setTimeout> | null = null;
+  let lastCompiledSignature = '';
 
-  const monoFontStack = $derived(`${fontCss(config.fonts.monoFamily, 'monospace')}, monospace`);
-
-  // Paper dimensions in mm
-  const paperDimsMm = $derived.by(() => {
-    const map: Record<string, [number, number]> = {
-      A4: [210, 297],
-      A5: [148, 210],
-      B5: [176, 250],
-      Letter: [215.9, 279.4],
-      Legal: [215.9, 355.6],
-      Executive: [184.15, 266.7],
-      Custom: [config.page.customWidth || 210, config.page.customHeight || 297],
-    };
-    const [w, h] = map[config.page.size] ?? [210, 297];
-    return config.page.orientation === 'landscape' ? { w: h, h: w } : { w, h };
-  });
-
-  // Convert mm to CSS px at ~3.3px/mm for crisp preview
-  const pxPerMm = 3.25;
-  const pageWidthPx = $derived(Math.round(paperDimsMm.w * pxPerMm));
-  const pageMinHeightPx = $derived(Math.round(paperDimsMm.h * pxPerMm));
-
-  function marginToPx(val: number): number {
-    if (config.page.marginUnit === 'in') return Math.round(val * 25.4 * pxPerMm);
-    if (config.page.marginUnit === 'pt') return Math.round(val * 0.3527 * pxPerMm);
-    return Math.round(val * pxPerMm);
-  }
-
-  const padTop = $derived(marginToPx(config.page.marginTop));
-  const padRight = $derived(marginToPx(config.page.marginRight));
-  const padBottom = $derived(marginToPx(config.page.marginBottom));
-  const padLeft = $derived(marginToPx(config.page.marginLeft));
-
-  const totalPages = $derived((config.titlePage.enabled ? 1 : 0) + 2);
-
-  function formatSectNum(levels: number[]): string {
-    if (!config.document.sectnums) return '';
-    if (levels.length > config.document.sectnumlevels) return '';
-    if (levels.length === 1) {
-      if (config.document.sectnumPrefix === 'chapter') return `第 ${levels[0]} 章 `;
-      if (config.document.sectnumPrefix === 'bracket') return `[${levels[0]}] `;
-      return `${levels[0]}. `;
+  function base64ToUint8Array(b64: string): Uint8Array {
+    const bin = atob(b64);
+    const len = bin.length;
+    const bytes = new Uint8Array(len);
+    for (let i = 0; i < len; i++) {
+      bytes[i] = bin.charCodeAt(i);
     }
-    return `${levels.join('.')}. `;
+    return bytes;
   }
 
-  function resolveTokens(items: string[], sectionTitle: string, pageNum: number): string {
-    return items
-      .join('  ')
-      .replace(/\{document-title\}/g, sample.title)
-      .replace(/\{section-or-chapter-title\}/g, sectionTitle)
-      .replace(/\{page-number\}/g, String(pageNum))
-      .replace(/\{page-count\}/g, String(totalPages))
-      .replace(/\{author\}/g, config.meta.author || sample.author)
-      .replace(/\{revnumber\}/g, config.meta.version || sample.revnumber)
-      .replace(/\{revdate\}/g, sample.revdate);
+  async function renderAllPages(doc: pdfjsLib.PDFDocumentProxy, scale: number) {
+    const myRender = ++renderSeq;
+    await tick();
+    if (!pagesContainer || myRender !== renderSeq) return;
+
+    const dpr = Math.min(window.devicePixelRatio || 1, 2.5);
+    const fragment = document.createDocumentFragment();
+
+    for (let pageNum = 1; pageNum <= doc.numPages; pageNum++) {
+      if (myRender !== renderSeq) return;
+      const page = await doc.getPage(pageNum);
+      const viewport = page.getViewport({ scale });
+
+      const wrapper = document.createElement('div');
+      wrapper.className = 'pdf-page-card';
+
+      const canvas = document.createElement('canvas');
+      canvas.className = 'pdf-page-canvas';
+      canvas.width = Math.floor(viewport.width * dpr);
+      canvas.height = Math.floor(viewport.height * dpr);
+      canvas.style.width = `${Math.floor(viewport.width)}px`;
+      canvas.style.height = `${Math.floor(viewport.height)}px`;
+
+      const ctx = canvas.getContext('2d');
+      if (ctx) {
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        await page.render({
+          canvasContext: ctx,
+          viewport,
+          canvas,
+        }).promise;
+      }
+
+      if (myRender !== renderSeq) return;
+
+      const label = document.createElement('div');
+      label.className = 'pdf-page-label';
+      label.textContent = `第 ${pageNum} 页 / 共 ${doc.numPages} 页`;
+
+      wrapper.appendChild(canvas);
+      wrapper.appendChild(label);
+      fragment.appendChild(wrapper);
+    }
+
+    if (myRender !== renderSeq || !pagesContainer) return;
+    pagesContainer.replaceChildren(fragment);
   }
 
-  function roleInlineStyle(role: CustomRole): string {
-    const f = role.fontFamily ? `${fontCss(role.fontFamily)}, ${baseFontStack}` : baseFontStack;
-    const bg = role.useBackground ? role.backgroundColor : 'transparent';
-    const border = role.useBorder ? `${role.borderWidth}px solid ${role.borderColor}` : 'none';
-    const pad = role.useBackground || role.useBorder ? `${role.paddingV}px ${role.paddingH}px` : '0';
-    return [
-      `font-family: ${f}`,
-      `color: ${role.fontColor}`,
-      `background-color: ${bg}`,
-      `font-size: ${role.fontSize || '1em'}`,
-      `font-weight: ${role.fontWeight}`,
-      `font-style: ${role.fontStyle}`,
-      `text-decoration: ${role.textDecoration}`,
-      `border: ${border}`,
-      `border-radius: ${role.borderRadius}px`,
-      `padding: ${pad}`,
-      `display: inline`,
-    ].join('; ');
+  async function loadPdfFromBase64(b64: string) {
+    const bytes = base64ToUint8Array(b64);
+    const prevTask = pdfLoadingTask;
+    const loadingTask = pdfjsLib.getDocument({ data: bytes });
+    const nextDoc = await loadingTask.promise;
+    pdfLoadingTask = loadingTask;
+    pdfDoc = nextDoc;
+    pageCount = nextDoc.numPages;
+
+    await renderAllPages(nextDoc, zoom);
+    if (prevTask) {
+      prevTask.destroy().catch(() => {});
+    }
   }
 
-  function scrollToPage(id: string) {
-    document.getElementById(id)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  async function runCompile(manual = false) {
+    const sig = `${selectedEngine}::${config.meta.themeName}::${config.document.toc}::${computedFontsDir}::${themeYaml}::${latexSource}`;
+    if (!manual && sig === lastCompiledSignature && compileResult) return;
+
+    const seq = ++compileSeq;
+    compiling = true;
+    compileError = null;
+
+    try {
+      const res = await compilePreviewPdf({
+        engine: selectedEngine,
+        themeName: config.meta.themeName,
+        themeYaml,
+        sampleAdoc,
+        latexSource,
+        fontsDir: computedFontsDir,
+        scripts: config.document.scripts,
+        twoPass: config.document.toc || config.footer.enabled,
+      });
+
+      if (seq !== compileSeq) return;
+
+      lastCompiledSignature = sig;
+      compileResult = res;
+      await loadPdfFromBase64(res.pdfBase64);
+
+      if (manual) {
+        onNotify(
+          `PDF 编译完成（${res.engineUsed} · ${(res.durationMs / 1000).toFixed(2)}s · ${pageCount} 页）`
+        );
+      }
+    } catch (err) {
+      if (seq !== compileSeq) return;
+      compileError = String(err);
+    } finally {
+      if (seq === compileSeq) {
+        compiling = false;
+      }
+    }
   }
 
-  const ch1 = $derived(sample.chapters[0]);
-  const ch2 = $derived(sample.chapters[1] ?? sample.chapters[0]);
+  function scheduleAutoCompile() {
+    if (!autoCompile) return;
+    if (debounceTimer) clearTimeout(debounceTimer);
+    debounceTimer = setTimeout(() => {
+      runCompile(false);
+    }, 850);
+  }
+
+  async function fitWidth() {
+    if (!pdfDoc || !stageEl) return;
+    const firstPage = await pdfDoc.getPage(1);
+    const unscaled = firstPage.getViewport({ scale: 1 });
+    const available = Math.max(320, stageEl.clientWidth - 64);
+    zoom = Number(Math.min(1.8, Math.max(0.5, available / unscaled.width)).toFixed(2));
+    await renderAllPages(pdfDoc, zoom);
+  }
+
+  async function changeZoom(delta: number) {
+    zoom = Number(Math.min(2.0, Math.max(0.5, zoom + delta)).toFixed(2));
+    if (pdfDoc) {
+      await renderAllPages(pdfDoc, zoom);
+    }
+  }
+
+  async function handleOpenExternal() {
+    if (!compileResult) return;
+    try {
+      await openPreviewPdfExternal(compileResult.pdfPath);
+    } catch (err) {
+      onNotify(`打开外部 PDF 失败：${String(err)}`);
+    }
+  }
+
+  async function handleSavePdf() {
+    if (!compileResult) return;
+    try {
+      const saved = await saveCompiledPdf(
+        compileResult.pdfPath,
+        `${config.meta.themeName || 'preview'}.pdf`
+      );
+      if (saved) onNotify(`已保存编译后的 PDF：${saved}`);
+    } catch (err) {
+      onNotify(`保存 PDF 失败：${String(err)}`);
+    }
+  }
+
+  onMount(async () => {
+    engines = await detectPreviewEngines();
+    await runCompile(false);
+  });
+
+  onDestroy(() => {
+    if (debounceTimer) clearTimeout(debounceTimer);
+    if (pdfLoadingTask) pdfLoadingTask.destroy().catch(() => {});
+  });
+
+  // Automatically recompile PDF whenever theme/content/engine changes
+  $effect(() => {
+    // Track reactive dependencies explicitly
+    void themeYaml;
+    void sampleAdoc;
+    void latexSource;
+    void computedFontsDir;
+    void selectedEngine;
+    void config.document.toc;
+    if (engines) {
+      scheduleAutoCompile();
+    }
+  });
 </script>
 
-<div class="preview-toolbar">
-  <div class="toolbar-left">
+<div class="pdf-toolbar">
+  <div class="tb-group">
+    <select
+      aria-label="选择 PDF 编译引擎"
+      class="engine-select"
+      bind:value={selectedEngine}
+      title="选择用于实时预览的真实 PDF 编译引擎"
+    >
+      <option value="auto">
+        自动引擎 ({engines?.recommendedEngine === 'asciidoctor-pdf'
+          ? 'asciidoctor-pdf'
+          : engines?.recommendedEngine === 'xelatex'
+            ? 'XeLaTeX'
+            : '未检测到'})
+      </option>
+      <option value="asciidoctor-pdf" disabled={engines ? !engines.hasAsciidoctorPdf : false}>
+        {engines?.hasAsciidoctorPdf ? '🟢' : '⚪'} asciidoctor-pdf（原生 YAML）
+      </option>
+      <option value="xelatex" disabled={engines ? !engines.hasXelatex : false}>
+        {engines?.hasXelatex ? '🟢' : '⚪'} XeLaTeX（TeX 实时编译）
+      </option>
+    </select>
+
     <select
       aria-label="选择示例文案风格"
       value={sampleStyle}
       onchange={(e) => onStyleChange(e.currentTarget.value as SampleStyle)}
     >
-      <option value="zh-tech">📘 中文技术手册样例</option>
-      <option value="zh-academic">🎓 中文学术论文样例</option>
-      <option value="zh-en-mixed">🌐 中英混排开发指南</option>
-      <option value="en-classic">📄 English Technical Doc</option>
+      <option value="zh-tech">📘 中文技术手册</option>
+      <option value="zh-academic">🎓 中文学术论文</option>
+      <option value="zh-en-mixed">🌐 中英混排指南</option>
+      <option value="en-classic">📄 English Doc</option>
     </select>
 
-    <button type="button" class="btn btn-sm" onclick={onRandomize} title="随机切换标题、作者与版本号">
-      🎲 随机换一批文本
+    <button type="button" class="btn btn-xs" onclick={onRandomize} title="随机更换标题、作者与版本号">
+      🎲 随机文本
     </button>
   </div>
 
-  <div class="toolbar-center">
-    {#if config.titlePage.enabled}
-      <button type="button" class="jump-pill" onclick={() => scrollToPage('preview-page-cover')}>
-        封面
+  <div class="tb-group">
+    <label class="auto-check" title="修改配置后自动重新编译真实 PDF">
+      <input type="checkbox" bind:checked={autoCompile} />
+      <span>自动编译</span>
+    </label>
+
+    <button
+      type="button"
+      class="btn btn-xs btn-primary"
+      onclick={() => runCompile(true)}
+      disabled={compiling}
+    >
+      {compiling ? '⏳ 编译中...' : '⚡ 编译 PDF'}
+    </button>
+
+    <div class="zoom-controls">
+      <button type="button" class="btn btn-xs" onclick={() => changeZoom(-0.12)}>−</button>
+      <span class="zoom-text">{Math.round(zoom * 100)}%</span>
+      <button type="button" class="btn btn-xs" onclick={() => changeZoom(0.12)}>+</button>
+      <button type="button" class="btn btn-xs" onclick={fitWidth}>适宽</button>
+    </div>
+
+    {#if compileResult}
+      <button type="button" class="btn btn-xs" onclick={handleOpenExternal} title="用系统默认 PDF 阅读器打开">
+        ↗ 打开
+      </button>
+      <button type="button" class="btn btn-xs" onclick={handleSavePdf} title="将当前预览 PDF 另存为文件">
+        💾 存 PDF
       </button>
     {/if}
-    <button type="button" class="jump-pill" onclick={() => scrollToPage('preview-page-body1')}>
-      目录与章节
-    </button>
-    <button type="button" class="jump-pill" onclick={() => scrollToPage('preview-page-body2')}>
-      块元素与角色
-    </button>
-  </div>
-
-  <div class="toolbar-right">
     <button
       type="button"
       class="btn btn-xs"
-      onclick={() => (zoom = Math.max(0.5, Number((zoom - 0.1).toFixed(2))))}
+      class:btn-primary={showLogs}
+      onclick={() => (showLogs = !showLogs)}
     >
-      −
+      日志
     </button>
-    <span class="zoom-readout">{Math.round(zoom * 100)}%</span>
-    <button
-      type="button"
-      class="btn btn-xs"
-      onclick={() => (zoom = Math.min(1.35, Number((zoom + 0.1).toFixed(2))))}
-    >
-      +
-    </button>
-    <button type="button" class="btn btn-xs" onclick={() => (zoom = 0.86)}>重置</button>
   </div>
 </div>
 
-<div class="preview-stage">
-  <div
-    class="pages-wrapper"
-    style:transform={`scale(${zoom})`}
-    style:transform-origin="top center"
-    style:width={`${pageWidthPx}px`}
-  >
-    <!-- PAGE 1: TITLE PAGE -->
-    {#if config.titlePage.enabled}
-      <section
-        id="preview-page-cover"
-        class="paper-sheet cover-sheet"
-        style:width={`${pageWidthPx}px`}
-        style:min-height={`${pageMinHeightPx}px`}
-        style:background-color={config.titlePage.backgroundColor}
-        style:padding={`${padTop}px ${padRight}px ${padBottom}px ${padLeft}px`}
-        style:font-family={baseFontStack}
-        style:text-align={config.titlePage.align}
-      >
-        <div class="cover-inner" class:align-center={config.titlePage.align === 'center'} class:align-right={config.titlePage.align === 'right'}>
-          {#each config.titlePage.blockOrder as blockId (blockId)}
-            {#if blockId === 'accent-bar'}
-              <div
-                class="cover-accent-bar"
-                style:background-color={config.titlePage.accentColor}
-              ></div>
-            {:else if blockId === 'badge'}
-              {#if config.titlePage.badgeText.trim()}
-                <div
-                  class="cover-badge"
-                  style:color={config.titlePage.accentColor}
-                  style:border-color={config.titlePage.accentColor}
-                >
-                  {config.titlePage.badgeText}
-                </div>
-              {/if}
-            {:else if blockId === 'title'}
-              <h1
-                class="cover-title"
-                style:font-family={headingFontStack}
-                style:font-size={`${config.titlePage.titleFontSize}pt`}
-                style:color={config.titlePage.titleColor}
-                style:font-weight={config.titlePage.titleBold ? '700' : '400'}
-              >
-                {sample.title}
-              </h1>
-            {:else if blockId === 'subtitle'}
-              <p
-                class="cover-subtitle"
-                style:font-family={headingFontStack}
-                style:font-size={`${config.titlePage.subtitleFontSize}pt`}
-                style:color={config.titlePage.subtitleColor}
-              >
-                {sample.subtitle}
-              </p>
-            {:else if blockId === 'divider'}
-              <div
-                class="cover-divider"
-                style:background-color={config.titlePage.accentColor}
-              ></div>
-            {:else if blockId === 'authors'}
-              <div
-                class="cover-authors"
-                style:font-size={`${config.titlePage.authorsFontSize}pt`}
-                style:color={config.titlePage.authorsColor}
-              >
-                {config.meta.author || sample.author}
-              </div>
-            {:else if blockId === 'revision'}
-              <div
-                class="cover-revision"
-                style:font-size={`${config.titlePage.revisionFontSize}pt`}
-                style:color={config.titlePage.revisionColor}
-              >
-                {config.meta.version || sample.revnumber} · {sample.revdate}
-              </div>
-            {/if}
-          {/each}
-        </div>
-        <div class="sheet-corner-tag">封面 · {config.page.size} ({config.page.orientation})</div>
-      </section>
+<!-- Status Sub-bar -->
+<div class="pdf-status-bar">
+  <div class="status-left">
+    {#if compiling}
+      <span class="status-pill pill-busy">⏳ 正在调用本地编译器生成真实 PDF...</span>
+    {:else if compileError}
+      <span class="status-pill pill-err">⚠️ 编译出错</span>
+    {:else if compileResult}
+      <span class="status-pill pill-ok">
+        ✓ 真实 PDF · {compileResult.engineUsed} · {(compileResult.durationMs / 1000).toFixed(2)}s · {pageCount} 页 · {(compileResult.fileSizeBytes / 1024).toFixed(1)} KB
+      </span>
+    {:else}
+      <span class="status-pill">准备就绪</span>
     {/if}
-
-    <!-- PAGE 2: TOC + CHAPTER 1 -->
-    <section
-      id="preview-page-body1"
-      class="paper-sheet body-sheet"
-      style:width={`${pageWidthPx}px`}
-      style:min-height={`${pageMinHeightPx}px`}
-      style:background-color={config.page.backgroundColor}
-      style:padding={`${Math.max(24, padTop - 22)}px ${padRight}px ${Math.max(24, padBottom - 22)}px ${padLeft}px`}
-      style:font-family={baseFontStack}
-      style:font-size={`${config.base.fontSize}pt`}
-      style:line-height={config.base.lineHeight}
-      style:color={config.base.fontColor}
-    >
-      {#if config.header.enabled}
-        <header
-          class="running-header"
-          style:font-size={`${config.header.fontSize}pt`}
-          style:color={config.header.fontColor}
-          style:border-bottom={`${config.header.borderWidth}px solid ${config.header.borderColor}`}
-        >
-          <span class="rh-left">{resolveTokens(config.header.slots.left, ch1.h1Title, config.titlePage.enabled ? 2 : 1)}</span>
-          <span class="rh-center">{resolveTokens(config.header.slots.center, ch1.h1Title, config.titlePage.enabled ? 2 : 1)}</span>
-          <span class="rh-right">{resolveTokens(config.header.slots.right, ch1.h1Title, config.titlePage.enabled ? 2 : 1)}</span>
-        </header>
-      {/if}
-
-      <div class="sheet-content">
-        {#if config.document.toc}
-          <div class="toc-block">
-            <div
-              class="toc-title"
-              style:font-family={headingFontStack}
-              style:color={config.headings.h1Color}
-              style:font-size={`${Math.max(13, config.headings.h2Size - 1)}pt`}
-            >
-              {config.document.tocTitle}
-            </div>
-            <div class="toc-entries">
-              <div class="toc-row">
-                <span class="toc-label"><strong>{formatSectNum([1])}{ch1.h1Title}</strong></span>
-                {#if config.document.tocDotLeader}
-                  <span class="toc-dots" style:border-bottom-color={config.document.tocDotColor}></span>
-                {/if}
-                <span class="toc-pg">{config.titlePage.enabled ? 2 : 1}</span>
-              </div>
-              {#if config.document.tocLevels >= 2}
-                <div class="toc-row" style:padding-left={`${config.document.tocIndent}pt`}>
-                  <span class="toc-label">{formatSectNum([1, 1])}{ch1.h2Title}</span>
-                  {#if config.document.tocDotLeader}
-                    <span class="toc-dots" style:border-bottom-color={config.document.tocDotColor}></span>
-                  {/if}
-                  <span class="toc-pg">{config.titlePage.enabled ? 2 : 1}</span>
-                </div>
-              {/if}
-              {#if config.document.tocLevels >= 3}
-                <div class="toc-row" style:padding-left={`${config.document.tocIndent * 2}pt`}>
-                  <span class="toc-label">{formatSectNum([1, 1, 1])}{ch1.h3Title}</span>
-                  {#if config.document.tocDotLeader}
-                    <span class="toc-dots" style:border-bottom-color={config.document.tocDotColor}></span>
-                  {/if}
-                  <span class="toc-pg">{config.titlePage.enabled ? 2 : 1}</span>
-                </div>
-              {/if}
-              <div class="toc-row">
-                <span class="toc-label"><strong>{formatSectNum([2])}{ch2.h1Title}</strong></span>
-                {#if config.document.tocDotLeader}
-                  <span class="toc-dots" style:border-bottom-color={config.document.tocDotColor}></span>
-                {/if}
-                <span class="toc-pg">{config.titlePage.enabled ? 3 : 2}</span>
-              </div>
-            </div>
-          </div>
-        {/if}
-
-        <!-- H1 -->
-        <h1
-          class="doc-h1"
-          style:font-family={headingFontStack}
-          style:font-size={`${config.headings.h1Size}pt`}
-          style:color={config.headings.h1Color}
-          style:font-weight={config.headings.fontWeight}
-          style:line-height={config.headings.lineHeight}
-          style:margin-top={`${config.headings.marginTop}pt`}
-          style:margin-bottom={`${config.headings.marginBottom}pt`}
-        >
-          {formatSectNum([1])}{ch1.h1Title}
-        </h1>
-
-        <p
-          class="doc-p"
-          style:text-align={config.base.textAlign}
-          style:text-indent={`${config.base.textIndent}em`}
-          style:margin-bottom={`${config.base.paragraphSpacing}pt`}
-        >
-          {ch1.intro}
-          {#if config.roles[0]}
-            例如，在正文中可直接穿插
-            <span style={roleInlineStyle(config.roles[0])}>{config.roles[0].sampleText}</span>
-            {#if config.roles[1]}
-              以及 <span style={roleInlineStyle(config.roles[1])}>{config.roles[1].sampleText}</span>
-            {/if}
-            以突出视觉焦点。
-          {/if}
-        </p>
-
-        <!-- H2 -->
-        <h2
-          class="doc-h2"
-          style:font-family={headingFontStack}
-          style:font-size={`${config.headings.h2Size}pt`}
-          style:color={config.headings.h2Color}
-          style:font-weight={config.headings.fontWeight}
-          style:line-height={config.headings.lineHeight}
-          style:border-bottom={config.headings.borderBottom ? `1px solid ${config.headings.borderBottomColor}` : 'none'}
-          style:padding-bottom={config.headings.borderBottom ? '4pt' : '0'}
-          style:margin-top={`${config.headings.marginTop}pt`}
-          style:margin-bottom={`${config.headings.marginBottom}pt`}
-        >
-          {formatSectNum([1, 1])}{ch1.h2Title}
-        </h2>
-
-        {#each ch1.bodyParagraphs as para}
-          <p
-            class="doc-p"
-            style:text-align={config.base.textAlign}
-            style:text-indent={`${config.base.textIndent}em`}
-            style:margin-bottom={`${config.base.paragraphSpacing}pt`}
-          >
-            {para}
-          </p>
-        {/each}
-
-        <ul class="doc-list">
-          {#each ch1.bullets as b}
-            <li>{b}</li>
-          {/each}
-        </ul>
-
-        <!-- H3 & H4 -->
-        <h3
-          class="doc-h3"
-          style:font-family={headingFontStack}
-          style:font-size={`${config.headings.h3Size}pt`}
-          style:color={config.headings.fontColor}
-          style:font-weight={config.headings.fontWeight}
-          style:margin-top={`${Math.round(config.headings.marginTop * 0.8)}pt`}
-          style:margin-bottom={`${Math.round(config.headings.marginBottom * 0.7)}pt`}
-        >
-          {formatSectNum([1, 1, 1])}{ch1.h3Title}
-        </h3>
-        <p
-          class="doc-p"
-          style:text-align={config.base.textAlign}
-          style:text-indent={`${config.base.textIndent}em`}
-          style:margin-bottom={`${config.base.paragraphSpacing}pt`}
-        >
-          {ch1.h3Paragraph}
-        </p>
-
-        <h4
-          class="doc-h4"
-          style:font-family={headingFontStack}
-          style:font-size={`${config.headings.h4Size}pt`}
-          style:color={config.headings.fontColor}
-          style:font-weight={config.headings.fontWeight}
-        >
-          {formatSectNum([1, 1, 1, 1])}{ch1.h4Title}
-        </h4>
-        <p
-          class="doc-p"
-          style:text-align={config.base.textAlign}
-          style:text-indent={`${config.base.textIndent}em`}
-          style:margin-bottom={`${config.base.paragraphSpacing}pt`}
-        >
-          {ch1.h4Paragraph}
-        </p>
-
-        <!-- Admonition -->
-        <div
-          class="doc-admonition"
-          style:border-left={`3.5px solid ${config.blocks.admonition.borderColor}`}
-          style:background-color={config.blocks.admonition.backgroundColor}
-        >
-          <div
-            class="adm-label"
-            style:color={config.blocks.admonition.borderColor}
-            style:font-weight={config.blocks.admonition.labelWeight}
-          >
-            {#if config.blocks.admonition.useIcons}💡 {/if}{ch1.admonitionType} · {ch1.admonitionTitle}
-          </div>
-          <div class="adm-body">{ch1.admonitionBody}</div>
-        </div>
-
-        <!-- Blockquote -->
-        <blockquote
-          class="doc-quote"
-          style:border-left={`${config.blocks.blockquote.borderWidth}px solid ${config.blocks.blockquote.borderColor}`}
-          style:background-color={config.blocks.blockquote.backgroundColor}
-          style:color={config.blocks.blockquote.fontColor}
-        >
-          <p class="quote-text">“{ch1.quoteText}”</p>
-          <footer class="quote-cite" style:color={config.blocks.blockquote.citeColor}>
-            — {ch1.quoteAuthor}
-          </footer>
-        </blockquote>
-      </div>
-
-      {#if config.footer.enabled}
-        <footer
-          class="running-footer"
-          style:font-size={`${config.footer.fontSize}pt`}
-          style:color={config.footer.fontColor}
-          style:border-top={`${config.footer.borderWidth}px solid ${config.footer.borderColor}`}
-        >
-          <span class="rh-left">{resolveTokens(config.footer.slots.left, ch1.h1Title, config.titlePage.enabled ? 2 : 1)}</span>
-          <span class="rh-center">{resolveTokens(config.footer.slots.center, ch1.h1Title, config.titlePage.enabled ? 2 : 1)}</span>
-          <span class="rh-right">{resolveTokens(config.footer.slots.right, ch1.h1Title, config.titlePage.enabled ? 2 : 1)}</span>
-        </footer>
-      {/if}
-    </section>
-
-    <!-- PAGE 3: CODE, TABLE, FIGURE, LINK & CUSTOM ROLES SHOWCASE -->
-    <section
-      id="preview-page-body2"
-      class="paper-sheet body-sheet"
-      style:width={`${pageWidthPx}px`}
-      style:min-height={`${pageMinHeightPx}px`}
-      style:background-color={config.page.backgroundColor}
-      style:padding={`${Math.max(24, padTop - 22)}px ${padRight}px ${Math.max(24, padBottom - 22)}px ${padLeft}px`}
-      style:font-family={baseFontStack}
-      style:font-size={`${config.base.fontSize}pt`}
-      style:line-height={config.base.lineHeight}
-      style:color={config.base.fontColor}
-    >
-      {#if config.header.enabled}
-        <header
-          class="running-header"
-          style:font-size={`${config.header.fontSize}pt`}
-          style:color={config.header.fontColor}
-          style:border-bottom={`${config.header.borderWidth}px solid ${config.header.borderColor}`}
-        >
-          <span class="rh-left">{resolveTokens(config.header.slots.left, ch2.h1Title, totalPages)}</span>
-          <span class="rh-center">{resolveTokens(config.header.slots.center, ch2.h1Title, totalPages)}</span>
-          <span class="rh-right">{resolveTokens(config.header.slots.right, ch2.h1Title, totalPages)}</span>
-        </header>
-      {/if}
-
-      <div class="sheet-content">
-        <h1
-          class="doc-h1"
-          style:font-family={headingFontStack}
-          style:font-size={`${config.headings.h1Size}pt`}
-          style:color={config.headings.h1Color}
-          style:font-weight={config.headings.fontWeight}
-          style:line-height={config.headings.lineHeight}
-          style:margin-top="6pt"
-          style:margin-bottom={`${config.headings.marginBottom}pt`}
-        >
-          {formatSectNum([2])}{ch2.h1Title}
-        </h1>
-
-        <p
-          class="doc-p"
-          style:text-align={config.base.textAlign}
-          style:text-indent={`${config.base.textIndent}em`}
-          style:margin-bottom={`${config.base.paragraphSpacing}pt`}
-        >
-          {ch2.intro}
-          参考文档请见
-          <a
-            href={ch1.linkUrl}
-            target="_blank"
-            rel="noreferrer"
-            style:color={config.blocks.link.fontColor}
-            style:text-decoration={config.blocks.link.underline ? 'underline' : 'none'}
-          >
-            {ch1.linkText}
-          </a>。
-        </p>
-
-        <!-- Code Block -->
-        <div
-          class="doc-caption"
-          style:text-align={config.blocks.caption.align}
-          style:color={config.blocks.caption.fontColor}
-          style:font-style={config.blocks.caption.italic ? 'italic' : 'normal'}
-        >
-          {ch1.codeCaption}
-        </div>
-        <pre
-          class="doc-code"
-          style:font-family={monoFontStack}
-          style:font-size={`${config.blocks.code.fontSize}pt`}
-          style:color={config.blocks.code.fontColor}
-          style:background-color={config.blocks.code.backgroundColor}
-          style:border={`1px solid ${config.blocks.code.borderColor}`}
-          style:border-radius={`${config.blocks.code.borderRadius}px`}
-          style:padding={`${config.blocks.code.padding}pt`}
-        ><code>{ch1.codeSnippet}</code></pre>
-
-        <!-- Table -->
-        <div
-          class="doc-caption"
-          style:text-align={config.blocks.caption.align}
-          style:color={config.blocks.caption.fontColor}
-          style:font-style={config.blocks.caption.italic ? 'italic' : 'normal'}
-        >
-          {ch1.tableCaption}
-        </div>
-        <table
-          class="doc-table"
-          class:grid-all={config.blocks.table.grid === 'all'}
-          class:grid-rows={config.blocks.table.grid === 'rows'}
-          class:grid-cols={config.blocks.table.grid === 'cols'}
-          class:grid-none={config.blocks.table.grid === 'none'}
-          style:--tbl-border={config.blocks.table.borderColor}
-          style:--tbl-pad={`${config.blocks.table.cellPadding}pt`}
-        >
-          <thead>
-            <tr style:background-color={config.blocks.table.headBgColor} style:color={config.blocks.table.headFontColor}>
-              {#each ch1.tableHeaders as th}
-                <th>{th}</th>
-              {/each}
-            </tr>
-          </thead>
-          <tbody>
-            {#each ch1.tableRows as row, rIdx}
-              <tr style:background-color={rIdx % 2 === 1 ? config.blocks.table.stripeBgColor : 'transparent'}>
-                {#each row as cell}
-                  <td>{cell}</td>
-                {/each}
-              </tr>
-            {/each}
-          </tbody>
-        </table>
-
-        <!-- Architecture Diagram Placeholder + Caption -->
-        <div class="doc-figure">
-          <div class="figure-diagram" style:border-color={config.blocks.table.borderColor}>
-            <div class="fig-node" style:border-color={config.titlePage.accentColor} style:color={config.titlePage.accentColor}>
-              sample.adoc
-            </div>
-            <span class="fig-arrow">──▶</span>
-            <div class="fig-node fig-accent" style:background={config.titlePage.accentColor}>
-              {config.meta.themeName}-theme.yml
-            </div>
-            <span class="fig-arrow">──▶</span>
-            <div class="fig-node" style:border-color={config.headings.h2Color}>
-              PDF / XeLaTeX
-            </div>
-          </div>
-          <div
-            class="doc-caption"
-            style:text-align={config.blocks.caption.align}
-            style:color={config.blocks.caption.fontColor}
-            style:font-style={config.blocks.caption.italic ? 'italic' : 'normal'}
-          >
-            {ch1.figureCaption}
-          </div>
-        </div>
-
-        <!-- Custom Roles Live Showcase -->
-        <h2
-          class="doc-h2"
-          style:font-family={headingFontStack}
-          style:font-size={`${config.headings.h2Size}pt`}
-          style:color={config.headings.h2Color}
-          style:font-weight={config.headings.fontWeight}
-          style:border-bottom={config.headings.borderBottom ? `1px solid ${config.headings.borderBottomColor}` : 'none'}
-          style:padding-bottom={config.headings.borderBottom ? '4pt' : '0'}
-          style:margin-top="14pt"
-          style:margin-bottom="8pt"
-        >
-          {formatSectNum([2, 1])}自定义角色样式实时效果（Custom Roles）
-        </h2>
-
-        {#if config.roles.length === 0}
-          <p class="doc-p" style="opacity: 0.65;">当前未定义自定义角色，可在左侧「角色」面板中添加。</p>
-        {:else}
-          <div class="roles-showcase">
-            {#each config.roles as role (role.id)}
-              {@const safeName = sanitizeRoleName(role.name)}
-              <div class="role-demo-row">
-                <code class="role-demo-syntax" style:font-family={monoFontStack}>[.{safeName}]#...#</code>
-                <div class="role-demo-sample">
-                  正文示例：<span style={roleInlineStyle(role)}>{role.sampleText || role.label}</span>
-                </div>
-              </div>
-            {/each}
-          </div>
-        {/if}
-      </div>
-
-      {#if config.footer.enabled}
-        <footer
-          class="running-footer"
-          style:font-size={`${config.footer.fontSize}pt`}
-          style:color={config.footer.fontColor}
-          style:border-top={`${config.footer.borderWidth}px solid ${config.footer.borderColor}`}
-        >
-          <span class="rh-left">{resolveTokens(config.footer.slots.left, ch2.h1Title, totalPages)}</span>
-          <span class="rh-center">{resolveTokens(config.footer.slots.center, ch2.h1Title, totalPages)}</span>
-          <span class="rh-right">{resolveTokens(config.footer.slots.right, ch2.h1Title, totalPages)}</span>
-        </footer>
-      {/if}
-    </section>
+  </div>
+  <div class="status-right">
+    {#if engines}
+      <span class="engine-cap" class:ok={engines.hasAsciidoctorPdf}>
+        asciidoctor-pdf {engines.hasAsciidoctorPdf ? '✓' : '×'}
+      </span>
+      <span class="engine-cap" class:ok={engines.hasXelatex}>
+        XeLaTeX {engines.hasXelatex ? '✓' : '×'}
+      </span>
+    {/if}
   </div>
 </div>
+
+<!-- Real PDF Stage -->
+<div class="pdf-stage" bind:this={stageEl}>
+  {#if compiling && compileResult}
+    <div class="compiling-overlay-pill">
+      <span class="spinner"></span>
+      <span>正在重新编译 PDF 预览...</span>
+    </div>
+  {/if}
+
+  {#if compileError}
+    <div class="error-card">
+      <div class="error-title">PDF 编译未能完成</div>
+      <pre class="error-log">{compileError}</pre>
+      <div class="error-actions">
+        <button type="button" class="btn btn-sm btn-primary" onclick={() => runCompile(true)}>
+          🔄 重试编译
+        </button>
+        {#if engines?.hasXelatex && selectedEngine !== 'xelatex'}
+          <button
+            type="button"
+            class="btn btn-sm"
+            onclick={() => {
+              selectedEngine = 'xelatex';
+              runCompile(true);
+            }}
+          >
+            切换至 XeLaTeX 编译预览
+          </button>
+        {/if}
+      </div>
+    </div>
+  {:else if !compileResult && compiling}
+    <div class="empty-loading">
+      <div class="big-spinner"></div>
+      <div class="loading-title">正在编译真实 PDF 文档...</div>
+      <div class="loading-sub">首次加载系统 CJK 字体与 LaTeX 宏包通常需要 2~4 秒，请稍候</div>
+    </div>
+  {:else if !compileResult && engines?.recommendedEngine === 'none'}
+    <div class="error-card">
+      <div class="error-title">未检测到本地 PDF 编译引擎</div>
+      <p class="hint-text">
+        实时 PDF 预览需要本机安装 <code>asciidoctor-pdf</code> 或 <code>xelatex</code>（TeX Live / MiKTeX）中的任意一个：
+      </p>
+      <pre class="error-log"># 方式一（原生 AsciiDoc YAML 主题编译）
+gem install asciidoctor-pdf
+
+# 方式二（LaTeX 中文编译）
+安装 TeX Live 或 MiKTeX（确保 xelatex 在系统 PATH 中）</pre>
+    </div>
+  {/if}
+
+  <div class="pdf-pages-host" bind:this={pagesContainer}></div>
+</div>
+
+{#if showLogs}
+  <div class="log-drawer">
+    <div class="log-drawer-head">
+      <span>编译输出日志 ({compileResult?.engineUsed ?? selectedEngine})</span>
+      <button type="button" class="btn btn-xs btn-dark" onclick={() => (showLogs = false)}>关闭</button>
+    </div>
+    <pre class="log-drawer-body">{compileError || compileResult?.logs || '暂无编译日志'}</pre>
+  </div>
+{/if}
 
 <style>
-  .preview-toolbar {
-    height: 44px;
+  .pdf-toolbar {
+    min-height: 44px;
     background: #ffffff;
     border-bottom: 1px solid var(--border);
+    padding: 6px 10px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 8px;
+    flex-shrink: 0;
+  }
+
+  .tb-group {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+
+  .tb-group select {
+    width: auto;
+    padding: 4px 8px;
+    font-size: 11.5px;
+    max-width: 195px;
+  }
+
+  .auto-check {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    font-size: 11.5px;
+    font-weight: 600;
+    color: var(--text-secondary);
+    cursor: pointer;
+    user-select: none;
+  }
+
+  .zoom-controls {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    padding: 0 4px;
+    border-left: 1px solid var(--border);
+    border-right: 1px solid var(--border);
+  }
+
+  .zoom-text {
+    font-family: var(--font-mono);
+    font-size: 11px;
+    font-weight: 700;
+    min-width: 38px;
+    text-align: center;
+    color: var(--text-secondary);
+  }
+
+  .pdf-status-bar {
+    height: 30px;
+    background: #1e293b;
+    color: #cbd5e1;
     padding: 0 12px;
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 8px;
+    font-size: 11px;
     flex-shrink: 0;
+    border-bottom: 1px solid #0f172a;
   }
 
-  .toolbar-left,
-  .toolbar-center,
-  .toolbar-right {
+  .status-left,
+  .status-right {
     display: flex;
     align-items: center;
-    gap: 6px;
+    gap: 8px;
   }
 
-  .toolbar-left select {
-    width: auto;
-    padding: 4px 8px;
-    font-size: 12px;
-  }
-
-  .jump-pill {
-    border: 1px solid var(--border);
-    background: var(--bg-subtle);
-    color: var(--text-secondary);
-    padding: 3px 9px;
-    border-radius: 999px;
-    font-size: 11.5px;
+  .status-pill {
     font-weight: 600;
-    cursor: pointer;
-    font-family: inherit;
-  }
-
-  .jump-pill:hover {
-    border-color: var(--accent);
-    color: var(--accent);
-    background: var(--accent-soft);
-  }
-
-  .zoom-readout {
     font-family: var(--font-mono);
-    font-size: 11.5px;
-    font-weight: 700;
-    min-width: 40px;
-    text-align: center;
-    color: var(--text-secondary);
+    font-size: 11px;
   }
 
-  .preview-stage {
+  .pill-ok {
+    color: #4ade80;
+  }
+
+  .pill-busy {
+    color: #60a5fa;
+  }
+
+  .pill-err {
+    color: #f87171;
+  }
+
+  .engine-cap {
+    padding: 1px 7px;
+    border-radius: 999px;
+    background: rgba(148, 163, 184, 0.16);
+    color: #94a3b8;
+    font-family: var(--font-mono);
+    font-size: 10.5px;
+  }
+
+  .engine-cap.ok {
+    background: rgba(34, 197, 94, 0.18);
+    color: #86efac;
+  }
+
+  .pdf-stage {
     flex: 1;
     overflow: auto;
-    padding: 24px 20px 60px;
-    display: flex;
-    justify-content: center;
-    background:
-      radial-gradient(circle at 1px 1px, #cbd5e1 1px, transparent 0) 0 0 / 18px 18px,
-      #e2e8f0;
-  }
-
-  .pages-wrapper {
-    display: flex;
-    flex-direction: column;
-    gap: 26px;
-    align-items: center;
-  }
-
-  .paper-sheet {
-    box-shadow: var(--shadow-paper);
-    border-radius: 2px;
     position: relative;
+    padding: 26px 24px 60px;
+    background: #2b3544;
     display: flex;
     flex-direction: column;
-    box-sizing: border-box;
-    transition: background-color 0.2s ease;
-  }
-
-  .sheet-corner-tag {
-    position: absolute;
-    bottom: 10px;
-    right: 14px;
-    font-size: 9.5px;
-    font-family: var(--font-mono);
-    color: #94a3b8;
-    opacity: 0.7;
-  }
-
-  /* Cover Page */
-  .cover-sheet {
-    justify-content: center;
-  }
-
-  .cover-inner {
-    display: flex;
-    flex-direction: column;
-    gap: 14px;
-    align-items: flex-start;
-  }
-
-  .cover-inner.align-center {
     align-items: center;
   }
 
-  .cover-inner.align-right {
-    align-items: flex-end;
-  }
-
-  .cover-accent-bar {
-    width: 72px;
-    height: 6px;
-    border-radius: 999px;
-  }
-
-  .cover-badge {
-    font-size: 9.5pt;
-    font-weight: 700;
-    letter-spacing: 1.4px;
-    padding: 3px 10px;
-    border: 1.5px solid;
-    border-radius: 999px;
-  }
-
-  .cover-title {
-    margin: 0;
-    line-height: 1.25;
-  }
-
-  .cover-subtitle {
-    margin: 0;
-    line-height: 1.45;
-  }
-
-  .cover-divider {
+  .pdf-pages-host {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 24px;
     width: 100%;
-    height: 1.5px;
-    opacity: 0.35;
-    margin: 8px 0;
   }
 
-  .cover-authors {
-    font-weight: 600;
-  }
-
-  .cover-revision {
-    opacity: 0.85;
-  }
-
-  /* Running Header & Footer */
-  .running-header,
-  .running-footer {
-    display: grid;
-    grid-template-columns: 1fr 1fr 1fr;
+  :global(.pdf-page-card) {
+    display: flex;
+    flex-direction: column;
     align-items: center;
-    padding: 6px 0;
     gap: 8px;
-    flex-shrink: 0;
   }
 
-  .running-header {
-    margin-bottom: 16px;
+  :global(.pdf-page-canvas) {
+    display: block;
+    background: #ffffff;
+    border-radius: 2px;
+    box-shadow: 0 16px 40px rgba(0, 0, 0, 0.45), 0 2px 8px rgba(0, 0, 0, 0.25);
   }
 
-  .running-footer {
-    margin-top: auto;
-    padding-top: 8px;
+  :global(.pdf-page-label) {
+    font-family: var(--font-mono);
+    font-size: 11px;
+    color: #cbd5e1;
+    background: rgba(15, 23, 42, 0.55);
+    padding: 2px 10px;
+    border-radius: 999px;
   }
 
-  .rh-left {
-    text-align: left;
+  .compiling-overlay-pill {
+    position: sticky;
+    top: 8px;
+    align-self: flex-end;
+    z-index: 20;
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    background: rgba(15, 23, 42, 0.9);
+    color: #f8fafc;
+    border: 1px solid #3b82f6;
+    padding: 6px 12px;
+    border-radius: 999px;
+    font-size: 12px;
+    font-weight: 600;
+    box-shadow: 0 8px 20px rgba(0, 0, 0, 0.35);
+    margin-bottom: -34px;
   }
-  .rh-center {
+
+  .spinner,
+  .big-spinner {
+    border-radius: 50%;
+    border-style: solid;
+    border-color: #3b82f6 transparent #3b82f6 transparent;
+    animation: spin 0.85s linear infinite;
+  }
+
+  .spinner {
+    width: 13px;
+    height: 13px;
+    border-width: 2px;
+  }
+
+  .big-spinner {
+    width: 34px;
+    height: 34px;
+    border-width: 3px;
+  }
+
+  @keyframes spin {
+    to {
+      transform: rotate(360deg);
+    }
+  }
+
+  .empty-loading {
+    margin: auto;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 12px;
+    color: #e2e8f0;
+    padding: 40px 20px;
     text-align: center;
   }
-  .rh-right {
-    text-align: right;
-  }
 
-  .sheet-content {
-    flex: 1;
-  }
-
-  /* TOC */
-  .toc-block {
-    margin-bottom: 18px;
-    padding-bottom: 12px;
-    border-bottom: 1px dashed #e2e8f0;
-  }
-
-  .toc-title {
+  .loading-title {
+    font-size: 15px;
     font-weight: 700;
+  }
+
+  .loading-sub {
+    font-size: 12px;
+    color: #94a3b8;
+  }
+
+  .error-card {
+    max-width: 660px;
+    width: 100%;
+    background: #ffffff;
+    border: 1px solid #fecaca;
+    border-radius: var(--radius-md);
+    padding: 16px;
+    box-shadow: var(--shadow-md);
+    margin-bottom: 20px;
+  }
+
+  .error-title {
+    font-size: 14px;
+    font-weight: 700;
+    color: #b91c1c;
     margin-bottom: 8px;
   }
 
-  .toc-entries {
-    display: flex;
-    flex-direction: column;
-    gap: 4px;
-    font-size: 0.94em;
+  .hint-text {
+    font-size: 12.5px;
+    color: var(--text-secondary);
+    margin: 0 0 8px;
   }
 
-  .toc-row {
-    display: flex;
-    align-items: baseline;
-    gap: 6px;
-  }
-
-  .toc-dots {
-    flex: 1;
-    border-bottom: 1.5px dotted;
-    margin: 0 4px;
-    transform: translateY(-3px);
-  }
-
-  .toc-pg {
-    font-family: var(--font-mono);
-    font-size: 0.9em;
-    opacity: 0.75;
-  }
-
-  /* Headings & Body */
-  .doc-h1,
-  .doc-h2,
-  .doc-h3,
-  .doc-h4 {
+  .error-log {
     margin: 0;
-  }
-
-  .doc-h4 {
-    margin-top: 10pt;
-    margin-bottom: 4pt;
-  }
-
-  .doc-p {
-    margin-top: 0;
-  }
-
-  .doc-list {
-    margin: 6pt 0 10pt;
-    padding-left: 18pt;
-  }
-
-  .doc-list li {
-    margin-bottom: 3pt;
-  }
-
-  /* Admonition & Quote */
-  .doc-admonition {
-    padding: 8pt 11pt;
-    border-radius: 4px;
-    margin: 10pt 0;
-  }
-
-  .adm-label {
-    font-size: 0.92em;
-    margin-bottom: 3pt;
-  }
-
-  .adm-body {
-    font-size: 0.95em;
-  }
-
-  .doc-quote {
-    margin: 10pt 0;
-    padding: 8pt 12pt;
-    border-radius: 0 4px 4px 0;
-  }
-
-  .quote-text {
-    margin: 0 0 4pt;
-  }
-
-  .quote-cite {
-    font-size: 0.88em;
-    text-align: right;
-  }
-
-  /* Code, Table, Figure */
-  .doc-caption {
-    font-size: 0.88em;
-    margin: 8pt 0 4pt;
-  }
-
-  .doc-code {
-    margin: 0 0 12pt;
-    overflow-x: auto;
-    line-height: 1.48;
+    padding: 10px;
+    background: #0f172a;
+    color: #fca5a5;
+    border-radius: 6px;
+    font-family: var(--font-mono);
+    font-size: 11px;
+    max-height: 240px;
+    overflow: auto;
     white-space: pre-wrap;
+    word-break: break-word;
   }
 
-  .doc-table {
-    width: 100%;
-    border-collapse: collapse;
-    margin-bottom: 12pt;
-    font-size: 0.92em;
-  }
-
-  .doc-table th,
-  .doc-table td {
-    padding: var(--tbl-pad);
-    text-align: left;
-  }
-
-  .doc-table.grid-all th,
-  .doc-table.grid-all td {
-    border: 1px solid var(--tbl-border);
-  }
-
-  .doc-table.grid-rows th,
-  .doc-table.grid-rows td {
-    border-top: 1px solid var(--tbl-border);
-    border-bottom: 1px solid var(--tbl-border);
-  }
-
-  .doc-table.grid-cols th,
-  .doc-table.grid-cols td {
-    border-left: 1px solid var(--tbl-border);
-    border-right: 1px solid var(--tbl-border);
-  }
-
-  .doc-figure {
-    margin: 12pt 0;
-  }
-
-  .figure-diagram {
-    border: 1px dashed;
-    border-radius: 6px;
-    padding: 12pt;
+  .error-actions {
     display: flex;
-    align-items: center;
-    justify-content: center;
-    gap: 10px;
-    background: rgba(148, 163, 184, 0.06);
+    gap: 8px;
+    margin-top: 10px;
   }
 
-  .fig-node {
-    padding: 5px 10px;
-    border: 1.5px solid;
-    border-radius: 6px;
-    font-size: 0.85em;
-    font-weight: 700;
-    background: #ffffff;
-  }
-
-  .fig-accent {
-    color: #ffffff;
-    border-color: transparent;
-  }
-
-  .fig-arrow {
-    font-size: 0.85em;
-    opacity: 0.65;
-  }
-
-  .roles-showcase {
+  .log-drawer {
+    height: 185px;
+    background: #0b1120;
+    border-top: 1px solid #334155;
     display: flex;
     flex-direction: column;
-    gap: 7pt;
-    margin-top: 6pt;
-  }
-
-  .role-demo-row {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    padding: 5pt 8pt;
-    border: 1px dashed #cbd5e1;
-    border-radius: 5px;
-    background: rgba(248, 250, 252, 0.65);
-  }
-
-  .role-demo-syntax {
-    font-size: 0.82em;
-    color: #475569;
-    background: #e2e8f0;
-    padding: 2px 6px;
-    border-radius: 4px;
     flex-shrink: 0;
   }
 
-  .role-demo-sample {
+  .log-drawer-head {
+    padding: 5px 12px;
+    background: #111827;
+    color: #94a3b8;
+    font-size: 11.5px;
+    font-weight: 600;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    border-bottom: 1px solid #1e293b;
+  }
+
+  .log-drawer-body {
     flex: 1;
+    margin: 0;
+    padding: 10px 12px;
+    overflow: auto;
+    font-family: var(--font-mono);
+    font-size: 11px;
+    line-height: 1.45;
+    color: #cbd5e1;
+    white-space: pre-wrap;
   }
 </style>

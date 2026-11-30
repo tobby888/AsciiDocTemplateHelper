@@ -1,6 +1,13 @@
 import { invoke } from '@tauri-apps/api/core';
 import { BROWSER_FALLBACK_FONTS } from './presets';
-import type { ExportBundleResult, ExportFilePayload, FontScanResult } from './types';
+import type {
+  CompilePreviewRequest,
+  CompilePreviewResult,
+  ExportBundleResult,
+  ExportFilePayload,
+  FontScanResult,
+  PreviewEnginesInfo,
+} from './types';
 
 export function isTauriRuntime(): boolean {
   return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
@@ -62,4 +69,40 @@ export async function exportProjectBundle(
     };
   }
   return invoke<ExportBundleResult | null>('export_bundle_with_dialog', { files });
+}
+
+export async function detectPreviewEngines(): Promise<PreviewEnginesInfo> {
+  if (!isTauriRuntime()) {
+    return {
+      hasAsciidoctorPdf: false,
+      hasXelatex: false,
+      hasPandoc: false,
+      asciidoctorPdfPath: null,
+      xelatexPath: null,
+      recommendedEngine: 'none',
+    };
+  }
+  return invoke<PreviewEnginesInfo>('detect_preview_engines');
+}
+
+export async function compilePreviewPdf(
+  req: CompilePreviewRequest
+): Promise<CompilePreviewResult> {
+  if (!isTauriRuntime()) {
+    throw new Error('PDF 实时编译需要在 Tauri 桌面应用中运行（请使用 pnpm tauri dev 启动）。');
+  }
+  return invoke<CompilePreviewResult>('compile_preview_pdf', { req });
+}
+
+export async function openPreviewPdfExternal(pdfPath: string): Promise<void> {
+  if (!isTauriRuntime()) return;
+  return invoke<void>('open_preview_pdf_external', { pdfPath });
+}
+
+export async function saveCompiledPdf(
+  pdfPath: string,
+  defaultName: string
+): Promise<string | null> {
+  if (!isTauriRuntime()) return null;
+  return invoke<string | null>('save_compiled_pdf_with_dialog', { pdfPath, defaultName });
 }

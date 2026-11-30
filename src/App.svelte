@@ -11,6 +11,7 @@
     generateMakefile,
     generatePowerShellScript,
   } from './lib/buildScripts';
+  import { generatePreviewLatexDocument } from './lib/latexPreviewGenerator';
   import { createBaseConfig, THEME_PRESETS } from './lib/presets';
   import { generateSampleAdoc, generateSampleDocument } from './lib/sampleContent';
   import {
@@ -98,6 +99,7 @@
   const ps1Text = $derived(generatePowerShellScript(config, computedFontsDir));
   const makefileText = $derived(generateMakefile(config, computedFontsDir));
   const latexPreambleText = $derived(generateLatexPreamble(config));
+  const previewLatexText = $derived(generatePreviewLatexDocument(config, sampleDoc));
 
   function applyPreset(preset: ThemePreset) {
     const next = structuredClone(preset.config);
@@ -165,10 +167,17 @@
     }
   }
 
-  // Resizable Split Panes
-  function startResize(pane: 'editor' | 'inspector') {
+  // Resizable Split Panes (Pointer Events for rock-solid WebView2 drag)
+  function startResize(e: PointerEvent, pane: 'editor' | 'inspector') {
+    if (e.button !== 0) return;
+    e.preventDefault();
     draggingPane = pane;
-    const onMove = (ev: MouseEvent) => {
+    const prevSelect = document.body.style.userSelect;
+    const prevCursor = document.body.style.cursor;
+    document.body.style.userSelect = 'none';
+    document.body.style.cursor = 'col-resize';
+
+    const onMove = (ev: PointerEvent) => {
       if (pane === 'editor') {
         editorWidth = Math.min(620, Math.max(320, ev.clientX - 74));
       } else {
@@ -177,11 +186,15 @@
     };
     const onUp = () => {
       draggingPane = null;
-      window.removeEventListener('mousemove', onMove);
-      window.removeEventListener('mouseup', onUp);
+      document.body.style.userSelect = prevSelect;
+      document.body.style.cursor = prevCursor;
+      window.removeEventListener('pointermove', onMove, true);
+      window.removeEventListener('pointerup', onUp, true);
+      window.removeEventListener('pointercancel', onUp, true);
     };
-    window.addEventListener('mousemove', onMove);
-    window.addEventListener('mouseup', onUp);
+    window.addEventListener('pointermove', onMove, true);
+    window.addEventListener('pointerup', onUp, true);
+    window.addEventListener('pointercancel', onUp, true);
   }
 </script>
 
@@ -311,21 +324,24 @@
       class:dragging={draggingPane === 'editor'}
       aria-label="左右拖拽调整配置栏宽度"
       title="左右拖拽调整配置栏宽度"
-      onmousedown={() => startResize('editor')}
+      onpointerdown={(e) => startResize(e, 'editor')}
     ></button>
 
-    <!-- Center Live Document Preview -->
+    <!-- Center Live Compiled PDF Preview -->
     <main class="preview-column">
       <PreviewPane
         {config}
-        sample={sampleDoc}
         {sampleStyle}
-        {systemFonts}
+        themeYaml={yamlText}
+        sampleAdoc={adocText}
+        latexSource={previewLatexText}
+        {computedFontsDir}
         onStyleChange={(s) => (sampleStyle = s)}
         onRandomize={() => {
           sampleSeed += 1;
-          notify('已随机刷新预览文档示例文本');
+          notify('已随机刷新预览文档示例文本，正在重新编译 PDF');
         }}
+        onNotify={notify}
       />
     </main>
 
@@ -337,7 +353,7 @@
         class:dragging={draggingPane === 'inspector'}
         aria-label="左右拖拽调整代码栏宽度"
         title="左右拖拽调整代码栏宽度"
-        onmousedown={() => startResize('inspector')}
+        onpointerdown={(e) => startResize(e, 'inspector')}
       ></button>
 
       <aside class="inspector-pane" style:width={`${inspectorWidth}px`}>

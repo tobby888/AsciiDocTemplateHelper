@@ -235,3 +235,34 @@ export interface ExportBundleResult {
   targetDir: string;
   filesWritten: string[];
 }
+
+export type PreviewEngineChoice = 'auto' | 'asciidoctor-pdf' | 'xelatex';
+
+export interface PreviewEnginesInfo {
+  hasAsciidoctorPdf: boolean;
+  hasXelatex: boolean;
+  hasPandoc: boolean;
+  asciidoctorPdfPath: string | null;
+  xelatexPath: string | null;
+  recommendedEngine: string;
+}
+
+export interface CompilePreviewRequest {
+  engine: PreviewEngineChoice;
+  themeName: string;
+  themeYaml: string;
+  sampleAdoc: string;
+  latexSource: string;
+  fontsDir: string;
+  scripts: string;
+  twoPass: boolean;
+}
+
+export interface CompilePreviewResult {
+  pdfBase64: string;
+  pdfPath: string;
+  engineUsed: string;
+  durationMs: number;
+  fileSizeBytes: number;
+  logs: string;
+}
