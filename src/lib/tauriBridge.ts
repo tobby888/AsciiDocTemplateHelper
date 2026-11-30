@@ -7,6 +7,7 @@ import type {
   ExportFilePayload,
   FontScanResult,
   PreviewEnginesInfo,
+  TtcExtractionItem,
 } from './types';
 
 export function isTauriRuntime(): boolean {
@@ -57,7 +58,8 @@ export async function saveSingleTextFile(
 }
 
 export async function exportProjectBundle(
-  files: ExportFilePayload[]
+  files: ExportFilePayload[],
+  ttcExtractions: TtcExtractionItem[] = []
 ): Promise<ExportBundleResult | null> {
   if (!isTauriRuntime()) {
     for (const f of files) {
@@ -68,7 +70,10 @@ export async function exportProjectBundle(
       filesWritten: files.map((f) => f.relativePath),
     };
   }
-  return invoke<ExportBundleResult | null>('export_bundle_with_dialog', { files });
+  return invoke<ExportBundleResult | null>('export_bundle_with_dialog', {
+    files,
+    ttcExtractions,
+  });
 }
 
 export async function detectPreviewEngines(): Promise<PreviewEnginesInfo> {

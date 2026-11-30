@@ -153,13 +153,16 @@
     try {
       const themeFile = `${config.meta.themeName}-theme.yml`;
       const docFile = config.meta.docFilename || 'sample.adoc';
-      const result = await exportProjectBundle([
-        { relativePath: themeFile, content: yamlText },
-        { relativePath: docFile, content: adocText },
-        { relativePath: 'build.ps1', content: ps1Text },
-        { relativePath: 'Makefile', content: makefileText },
-        { relativePath: 'latex-preamble.tex', content: latexPreambleText },
-      ]);
+      const result = await exportProjectBundle(
+        [
+          { relativePath: themeFile, content: yamlText },
+          { relativePath: docFile, content: adocText },
+          { relativePath: 'build.ps1', content: ps1Text },
+          { relativePath: 'Makefile', content: makefileText },
+          { relativePath: 'latex-preamble.tex', content: latexPreambleText },
+        ],
+        ttcExtractions
+      );
       if (result) {
         notify(`导出成功（${result.filesWritten.length} 个文件）→ ${result.targetDir}`);
       }
