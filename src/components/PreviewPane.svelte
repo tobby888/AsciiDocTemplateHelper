@@ -50,6 +50,7 @@
   let autoCompile = $state(true);
 
   let compiling = $state(false);
+  let pendingCompile = $state(false);
   let compileError = $state<string | null>(null);
   let compileResult = $state<CompilePreviewResult | null>(null);
   let showLogs = $state(false);
@@ -140,10 +141,14 @@
   }
 
   async function runCompile(manual = false) {
-    const sig = `${selectedEngine}::${config.meta.themeName}::${config.document.toc}::${computedFontsDir}::${themeYaml}::${latexSource}`;
-    if (!manual && sig === lastCompiledSignature && compileResult) return;
+    const sig = `${selectedEngine}::${config.meta.themeName}::${config.document.toc}::${computedFontsDir}::${themeYaml}::${sampleAdoc}::${latexSource}`;
+    if (!manual && sig === lastCompiledSignature && compileResult) {
+      pendingCompile = false;
+      return;
+    }
 
     const seq = ++compileSeq;
+    pendingCompile = false;
     compiling = true;
     compileError = null;
 
@@ -183,10 +188,11 @@
 
   function scheduleAutoCompile() {
     if (!autoCompile) return;
+    pendingCompile = true;
     if (debounceTimer) clearTimeout(debounceTimer);
     debounceTimer = setTimeout(() => {
       runCompile(false);
-    }, 850);
+    }, 650);
   }
 
   async function fitWidth() {
@@ -337,6 +343,8 @@
   <div class="status-left">
     {#if compiling}
       <span class="status-pill pill-busy">⏳ 正在调用本地编译器生成真实 PDF...</span>
+    {:else if pendingCompile}
+      <span class="status-pill pill-busy">✨ 检测到样式更新，即将重新编译 PDF...</span>
     {:else if compileError}
       <span class="status-pill pill-err">⚠️ 编译出错</span>
     {:else if compileResult}

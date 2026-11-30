@@ -434,24 +434,35 @@ export function generateSampleAdoc(
 ): string {
   const lines: string[] = [];
   const docTitle = sample.title;
+  const authorText = config.meta.author || sample.author;
+  const revText = config.meta.version || sample.revnumber;
+  const alignRole =
+    config.titlePage.align === 'center'
+      ? '.text-center'
+      : config.titlePage.align === 'right'
+        ? '.text-right'
+        : '.text-left';
+
   lines.push(`= ${docTitle}: ${sample.subtitle}`);
-  lines.push(`${config.meta.author || sample.author}`);
-  lines.push(`${config.meta.version || sample.revnumber}, ${sample.revdate}`);
-  lines.push(`:doctype: book`);
+  lines.push(`${authorText}`);
+  lines.push(`${revText}, ${sample.revdate}`);
+  lines.push(`:doctype: article`);
   lines.push(`:encoding: utf-8`);
   lines.push(`:lang: ${config.document.scripts === 'cjk' ? 'zh-CN' : 'en'}`);
   if (config.document.scripts === 'cjk') {
     lines.push(`:scripts: cjk`);
   }
   if (config.titlePage.enabled) {
-    lines.push(`:title-page:`);
+    // Use custom composable cover page so blockOrder, accent bar, badge, and divider
+    // are rendered in the exact user-dragged order by asciidoctor-pdf
+    lines.push(`:notitle:`);
   }
   if (config.document.sectnums) {
     lines.push(`:sectnums:`);
     lines.push(`:sectnumlevels: ${config.document.sectnumlevels}`);
   }
   if (config.document.toc) {
-    lines.push(`:toc:`);
+    lines.push(config.titlePage.enabled ? `:toc: macro` : `:toc:`);
     lines.push(`:toc-title: ${config.document.tocTitle}`);
     lines.push(`:toclevels: ${config.document.tocLevels}`);
   }
@@ -462,6 +473,61 @@ export function generateSampleAdoc(
   lines.push(`:pdf-theme: ${config.meta.themeName}-theme.yml`);
   lines.push(`:pdf-fontsdir: ${fontsDir}`);
   lines.push(``);
+
+  if (config.titlePage.enabled) {
+    lines.push(`// --- 自定义可排序封面（严格遵循 Studio 拖拽顺序） ---`);
+    lines.push(`[.cover-spacer]`);
+    lines.push(`{nbsp}`);
+    lines.push(``);
+
+    for (const blockId of config.titlePage.blockOrder) {
+      switch (blockId) {
+        case 'accent-bar':
+          lines.push(`[${alignRole}]`);
+          lines.push(`[.cover-accent-bar]#{nbsp}{nbsp}{nbsp}{nbsp}{nbsp}{nbsp}{nbsp}{nbsp}#`);
+          lines.push(``);
+          break;
+        case 'badge':
+          if (config.titlePage.badgeText.trim()) {
+            lines.push(`[${alignRole}]`);
+            lines.push(`[.cover-badge]#${config.titlePage.badgeText.trim()}#`);
+            lines.push(``);
+          }
+          break;
+        case 'title':
+          lines.push(`[.cover-title${alignRole}]`);
+          lines.push(`${docTitle}`);
+          lines.push(``);
+          break;
+        case 'subtitle':
+          lines.push(`[.cover-subtitle${alignRole}]`);
+          lines.push(`${sample.subtitle}`);
+          lines.push(``);
+          break;
+        case 'divider':
+          lines.push(`'''`);
+          lines.push(``);
+          break;
+        case 'authors':
+          lines.push(`[.cover-authors${alignRole}]`);
+          lines.push(`${authorText}`);
+          lines.push(``);
+          break;
+        case 'revision':
+          lines.push(`[.cover-revision${alignRole}]`);
+          lines.push(`${revText} · ${sample.revdate}`);
+          lines.push(``);
+          break;
+      }
+    }
+
+    lines.push(`<<<`);
+    lines.push(``);
+    if (config.document.toc) {
+      lines.push(`toc::[]`);
+      lines.push(``);
+    }
+  }
 
   for (const ch of sample.chapters) {
     lines.push(`== ${ch.h1Title}`);

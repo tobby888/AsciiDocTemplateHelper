@@ -259,13 +259,16 @@ export function generateThemeYaml(config: ThemeConfig, systemFonts: SystemFontFa
   // 4. Title Page
   lines.push(`title_page:`);
   if (!config.titlePage.enabled) {
-    lines.push(`  # Title page disabled in studio; omit :title-page: in .adoc`);
+    lines.push(`  # Title page disabled in studio`);
     lines.push(`  align: ${config.titlePage.align}`);
   } else {
+    const titleOrderIdx = Math.max(0, config.titlePage.blockOrder.indexOf('title'));
+    const computedTopPct = Math.min(55, 18 + titleOrderIdx * 5);
+    lines.push(`  # Cover block order: ${config.titlePage.blockOrder.join(' -> ')}`);
     lines.push(`  align: ${config.titlePage.align}`);
     lines.push(`  background_color: ${hex(config.titlePage.backgroundColor)}`);
     lines.push(`  title:`);
-    lines.push(`    top: 32%`);
+    lines.push(`    top: ${computedTopPct}%`);
     lines.push(`    font_family: ${quoteYaml(headingFamily)}`);
     lines.push(`    font_size: ${config.titlePage.titleFontSize}`);
     lines.push(`    font_color: ${hex(config.titlePage.titleColor)}`);
@@ -285,6 +288,14 @@ export function generateThemeYaml(config: ThemeConfig, systemFonts: SystemFontFa
     lines.push(`    font_color: ${hex(config.titlePage.revisionColor)}`);
     lines.push(`    margin_top: 8`);
   }
+  lines.push(``);
+
+  lines.push(`thematic_break:`);
+  lines.push(`  border_color: ${hex(config.titlePage.accentColor)}`);
+  lines.push(`  border_width: 1.5`);
+  lines.push(`  border_style: solid`);
+  lines.push(`  margin_top: 12`);
+  lines.push(`  margin_bottom: 14`);
   lines.push(``);
 
   // 5. Headings
@@ -326,7 +337,7 @@ export function generateThemeYaml(config: ThemeConfig, systemFonts: SystemFontFa
 
   // 7. Running Header & Footer
   lines.push(`running_content:`);
-  lines.push(`  start_at: body`);
+  lines.push(`  start_at: ${config.titlePage.enabled ? 2 : 1}`);
   lines.push(``);
   emitRunningSection(lines, 'header', config.header, config.fonts.baseFamily);
   lines.push(``);
@@ -400,45 +411,87 @@ export function generateThemeYaml(config: ThemeConfig, systemFonts: SystemFontFa
   lines.push(`  margin_inside: 4`);
   lines.push(``);
 
-  // 9. Custom Roles
-  if (config.roles.length > 0) {
-    lines.push(`role:`);
-    for (const role of config.roles) {
-      const safeName = sanitizeRoleName(role.name);
-      lines.push(`  ${safeName}:`);
-      if (role.fontFamily.trim()) {
-        lines.push(`    font_family: ${quoteYaml(role.fontFamily.trim())}`);
-      }
-      lines.push(`    font_color: ${hex(role.fontColor)}`);
-      if (role.fontSize.trim()) {
-        lines.push(`    font_size: ${role.fontSize.trim()}`);
-      }
-      const styleToken =
-        role.fontWeight === 'bold' && role.fontStyle === 'italic'
-          ? 'bold_italic'
-          : role.fontWeight === 'bold'
-            ? 'bold'
-            : role.fontStyle === 'italic'
-              ? 'italic'
-              : 'normal';
-      lines.push(`    font_style: ${styleToken}`);
-      if (role.textDecoration !== 'none') {
-        lines.push(`    text_decoration: ${role.textDecoration}`);
-      }
-      if (role.useBackground) {
-        lines.push(`    background_color: ${hex(role.backgroundColor)}`);
-      }
-      if (role.useBorder) {
-        lines.push(`    border_color: ${hex(role.borderColor)}`);
-        lines.push(`    border_width: ${role.borderWidth}`);
-      }
-      if (role.useBackground || role.useBorder) {
-        lines.push(`    border_radius: ${role.borderRadius}`);
-        lines.push(`    padding: [${role.paddingV}, ${role.paddingH}]`);
-      }
-    }
-    lines.push(``);
+  // 9. Cover Layout Roles & Custom Roles
+  lines.push(`role:`);
+  if (config.titlePage.enabled) {
+    lines.push(`  cover-spacer:`);
+    lines.push(`    font_size: 48`);
+    lines.push(`    font_color: ${hex(config.page.backgroundColor)}`);
+    lines.push(`  cover-accent-bar:`);
+    lines.push(`    font_size: 4`);
+    lines.push(`    font_color: ${hex(config.titlePage.accentColor)}`);
+    lines.push(`    background_color: ${hex(config.titlePage.accentColor)}`);
+    lines.push(`    border_radius: 2`);
+    lines.push(`    padding: [1, 36]`);
+    lines.push(`  cover-badge:`);
+    lines.push(`    font_family: ${quoteYaml(headingFamily)}`);
+    lines.push(`    font_size: 9`);
+    lines.push(`    font_color: ${hex(config.titlePage.accentColor)}`);
+    lines.push(`    font_style: bold`);
+    lines.push(`    border_color: ${hex(config.titlePage.accentColor)}`);
+    lines.push(`    border_width: 1`);
+    lines.push(`    border_radius: 8`);
+    lines.push(`    padding: [2, 8]`);
+    lines.push(`  cover-title:`);
+    lines.push(`    font_family: ${quoteYaml(headingFamily)}`);
+    lines.push(`    font_size: ${config.titlePage.titleFontSize}`);
+    lines.push(`    font_color: ${hex(config.titlePage.titleColor)}`);
+    lines.push(`    font_style: ${config.titlePage.titleBold ? 'bold' : 'normal'}`);
+    lines.push(`    line_height: 1.25`);
+    lines.push(`    text_align: ${config.titlePage.align}`);
+    lines.push(`  cover-subtitle:`);
+    lines.push(`    font_family: ${quoteYaml(headingFamily)}`);
+    lines.push(`    font_size: ${config.titlePage.subtitleFontSize}`);
+    lines.push(`    font_color: ${hex(config.titlePage.subtitleColor)}`);
+    lines.push(`    line_height: 1.4`);
+    lines.push(`    text_align: ${config.titlePage.align}`);
+    lines.push(`  cover-authors:`);
+    lines.push(`    font_family: ${quoteYaml(config.fonts.baseFamily)}`);
+    lines.push(`    font_size: ${config.titlePage.authorsFontSize}`);
+    lines.push(`    font_color: ${hex(config.titlePage.authorsColor)}`);
+    lines.push(`    font_style: bold`);
+    lines.push(`    text_align: ${config.titlePage.align}`);
+    lines.push(`  cover-revision:`);
+    lines.push(`    font_family: ${quoteYaml(config.fonts.baseFamily)}`);
+    lines.push(`    font_size: ${config.titlePage.revisionFontSize}`);
+    lines.push(`    font_color: ${hex(config.titlePage.revisionColor)}`);
+    lines.push(`    text_align: ${config.titlePage.align}`);
   }
+  for (const role of config.roles) {
+    const safeName = sanitizeRoleName(role.name);
+    lines.push(`  ${safeName}:`);
+    if (role.fontFamily.trim()) {
+      lines.push(`    font_family: ${quoteYaml(role.fontFamily.trim())}`);
+    }
+    lines.push(`    font_color: ${hex(role.fontColor)}`);
+    if (role.fontSize.trim()) {
+      lines.push(`    font_size: ${role.fontSize.trim()}`);
+    }
+    const styleToken =
+      role.fontWeight === 'bold' && role.fontStyle === 'italic'
+        ? 'bold_italic'
+        : role.fontWeight === 'bold'
+          ? 'bold'
+          : role.fontStyle === 'italic'
+            ? 'italic'
+            : 'normal';
+    lines.push(`    font_style: ${styleToken}`);
+    if (role.textDecoration !== 'none') {
+      lines.push(`    text_decoration: ${role.textDecoration}`);
+    }
+    if (role.useBackground) {
+      lines.push(`    background_color: ${hex(role.backgroundColor)}`);
+    }
+    if (role.useBorder) {
+      lines.push(`    border_color: ${hex(role.borderColor)}`);
+      lines.push(`    border_width: ${role.borderWidth}`);
+    }
+    if (role.useBackground || role.useBorder) {
+      lines.push(`    border_radius: ${role.borderRadius}`);
+      lines.push(`    padding: [${role.paddingV}, ${role.paddingH}]`);
+    }
+  }
+  lines.push(``);
 
   return lines.join('\n');
 }
