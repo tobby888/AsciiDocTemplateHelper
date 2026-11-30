@@ -1,0 +1,36 @@
+= AsciiDoc 中文双路径文档示例: 基于可视化主题生成工具
+文档作者
+v1.0.0, 2026-11-30
+:doctype: book
+:encoding: utf-8
+:lang: zh-CN
+:scripts: cjk
+:title-page:
+:sectnums:
+:sectnumlevels: 3
+:toc:
+:toc-title: 目 录
+:icons: font
+:source-highlighter: rouge
+
+== 引言与快速开始
+
+本文档用于验证 `build.ps1`（Windows PowerShell）与 `Makefile`（Linux/macOS）两条编译路径。在正文中可以直接使用自定义角色，例如 [.highlight]#核心配置高亮# 与 [.tag-info]#CJK 适配#。
+
+=== 双路径编译说明
+
+* *路径 1（直接输出 PDF）*：使用 `asciidoctor-pdf` 结合 YAML 主题文件直接渲染。
+* *路径 2（LaTeX → XeLaTeX）*：经由 DocBook5 与 Pandoc 生成 `.tex`，再由 `xelatex` 二次编译。
+
+[TIP]
+.中文排版提示
+====
+运行 `AsciiDoc Theme Studio` 桌面工具可自动扫描本机安装的中文字体，并通过拖拽与勾选实时生成完整的 YAML 主题与定制构建脚本。
+====
+
+.示例构建命令
+[source,powershell]
+----
+.\build.ps1 -Target pdf
+.\build.ps1 -Target latex-pdf
+----

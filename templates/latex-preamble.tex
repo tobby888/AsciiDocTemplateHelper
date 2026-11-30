@@ -1,0 +1,54 @@
+% ==============================================================================
+% 默认 XeLaTeX 中文排印导言模板
+% 用于 AsciiDoc -> DocBook5 -> Pandoc -> XeLaTeX 编译路径
+% ==============================================================================
+\usepackage[a4paper,top=22mm,right=20mm,bottom=22mm,left=20mm]{geometry}
+\usepackage{fontspec}
+\usepackage{xeCJK}
+\usepackage{xcolor}
+\usepackage{setspace}
+\usepackage{titlesec}
+\usepackage{fancyhdr}
+\usepackage{booktabs}
+\usepackage{longtable}
+\usepackage{listings}
+\usepackage{hyperref}
+
+% 根据操作系统自动选择常见中文字体（可通过应用导出覆盖为本机扫描字体）
+\IfFontExistsTF{Microsoft YaHei}{
+  \setCJKmainfont[AutoFakeBold=2.2,AutoFakeSlant=0.2]{Microsoft YaHei}
+}{
+  \IfFontExistsTF{Noto Sans CJK SC}{
+    \setCJKmainfont[AutoFakeBold=2.2,AutoFakeSlant=0.2]{Noto Sans CJK SC}
+  }{
+    \setCJKmainfont[AutoFakeBold=2.2,AutoFakeSlant=0.2]{FandolSong}
+  }
+}
+
+\setstretch{1.6}
+\setlength{\parskip}{8pt}
+
+\definecolor{ThemeAccent}{HTML}{2563EB}
+\definecolor{ThemeCodeBg}{HTML}{F8FAFC}
+
+\hypersetup{
+  colorlinks=true,
+  linkcolor=ThemeAccent,
+  urlcolor=ThemeAccent,
+  citecolor=ThemeAccent
+}
+
+\titleformat{\section}{\Large\bfseries\color{ThemeAccent}}{\thesection}{0.8em}{}
+\titleformat{\subsection}{\large\bfseries}{\thesubsection}{0.6em}{}
+
+\lstset{
+  basicstyle=\ttfamily\small,
+  backgroundcolor=\color{ThemeCodeBg},
+  frame=single,
+  breaklines=true
+}
+
+\pagestyle{fancy}
+\fancyhf{}
+\fancyhead[L]{\footnotesize\leftmark}
+\fancyfoot[C]{\footnotesize \thepage}

@@ -1,0 +1,67 @@
+# 默认中文现代技术手册主题（可由 AsciiDoc Theme Studio 图形界面重新生成与定制）
+extends: default
+
+font:
+  catalog:
+    merge: true
+    "Microsoft YaHei":
+      normal: { path: "msyh.ttc", index: 0 }
+      bold: { path: "msyhbd.ttc", index: 0 }
+      italic: { path: "msyh.ttc", index: 0 }
+      bold_italic: { path: "msyhbd.ttc", index: 0 }
+    "Consolas":
+      normal: "consola.ttf"
+      bold: "consolab.ttf"
+      italic: "consolai.ttf"
+      bold_italic: "consolaz.ttf"
+  fallbacks:
+    - "Segoe UI Symbol"
+
+page:
+  size: A4
+  layout: portrait
+  margin: [22mm, 20mm, 22mm, 20mm]
+  background_color: '#ffffff'
+
+base:
+  font_family: "Microsoft YaHei"
+  font_size: 10.5
+  line_height: 1.65
+  font_color: '#1e293b'
+  align: justify
+
+heading:
+  font_family: "Microsoft YaHei"
+  font_color: '#0f172a'
+  font_style: bold
+  h1_font_size: 22
+  h1_font_color: '#1d4ed8'
+  h2_font_size: 17
+  h2_border_bottom_color: '#e2e8f0'
+  h2_border_bottom_width: 0.75
+
+code:
+  font_family: "Consolas"
+  font_size: 9
+  background_color: '#f8fafc'
+  border_color: '#cbd5e1'
+  border_width: 0.75
+  border_radius: 4
+  padding: 10
+
+role:
+  highlight:
+    font_color: '#7c2d12'
+    background_color: '#fef08a'
+    font_style: bold
+    border_radius: 3
+    padding: [1, 4]
+  tag-info:
+    font_color: '#1e40af'
+    background_color: '#dbeafe'
+    font_size: 0.88em
+    font_style: bold
+    border_color: '#93c5fd'
+    border_width: 0.75
+    border_radius: 4
+    padding: [1, 5]
