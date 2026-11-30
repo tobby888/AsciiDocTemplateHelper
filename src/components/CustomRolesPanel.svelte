@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { startPointerDrag } from '../lib/pointerDrag';
   import type { CustomRole, SystemFontFamily, ThemeConfig } from '../lib/types';
   import { sanitizeRoleName } from '../lib/yamlGenerator';
 
@@ -88,33 +89,30 @@
     ].join('; ');
   }
 
-  function handleDragStart(idx: number) {
+  function handleRolePointerDown(e: PointerEvent, idx: number, role: CustomRole) {
+    if ((e.target as HTMLElement)?.closest('button, input, select, textarea')) return;
     draggedIdx = idx;
-  }
-
-  function handleDragOver(e: DragEvent, idx: number) {
-    e.preventDefault();
-    dragOverIdx = idx;
-  }
-
-  function handleDrop(e: DragEvent, idx: number) {
-    e.preventDefault();
-    if (draggedIdx === null || draggedIdx === idx) {
-      draggedIdx = null;
-      dragOverIdx = null;
-      return;
-    }
-    const next = [...config.roles];
-    const [moved] = next.splice(draggedIdx, 1);
-    next.splice(idx, 0, moved);
-    config.roles = next;
-    draggedIdx = null;
-    dragOverIdx = null;
-  }
-
-  function handleDragEnd() {
-    draggedIdx = null;
-    dragOverIdx = null;
+    startPointerDrag({
+      event: e,
+      label: `⋮⋮ .${sanitizeRoleName(role.name)}`,
+      payload: idx,
+      targetAttr: 'data-role-drop-idx',
+      onHoverChange: (val) => {
+        dragOverIdx = val !== null ? Number(val) : null;
+      },
+      onDrop: (val, fromIdx) => {
+        const toIdx = Number(val);
+        if (Number.isNaN(toIdx) || fromIdx === toIdx) return;
+        const next = [...config.roles];
+        const [moved] = next.splice(fromIdx, 1);
+        next.splice(toIdx, 0, moved);
+        config.roles = next;
+      },
+      onEnd: () => {
+        draggedIdx = null;
+        dragOverIdx = null;
+      },
+    });
   }
 </script>
 
@@ -207,17 +205,47 @@
       {@const isOpen = expandedId === role.id}
       <div
         class="role-card"
-        class:drag-over={dragOverIdx === idx}
+        class:dragging-source={draggedIdx === idx}
+        class:drag-over={dragOverIdx === idx && draggedIdx !== idx}
         class:open={isOpen}
-        draggable="true"
+        data-role-drop-idx={idx}
         role="listitem"
-        ondragstart={() => handleDragStart(idx)}
-        ondragover={(e) => handleDragOver(e, idx)}
-        ondrop={(e) => handleDrop(e, idx)}
-        ondragend={handleDragEnd}
       >
-        <div class="role-card-header">
-          <span class="drag-handle" title="拖拽调整角色顺序">⋮⋮</span>
+        <div
+          class="role-card-header"
+          role="presentation"
+          onpointerdown={(e) => handleRolePointerDown(e, idx, role)}
+        >
+          <span
+            class="drag-handle"
+            role="button"
+            tabindex="0"
+            aria-label="按住拖拽调整角色顺序"
+            title="按住拖拽调整角色顺序"
+            onpointerdown={(e) => {
+              e.stopPropagation();
+              draggedIdx = idx;
+              startPointerDrag({
+                event: e,
+                label: `⋮⋮ .${safeName}`,
+                payload: idx,
+                targetAttr: 'data-role-drop-idx',
+                onHoverChange: (val) => (dragOverIdx = val !== null ? Number(val) : null),
+                onDrop: (val, fromIdx) => {
+                  const toIdx = Number(val);
+                  if (Number.isNaN(toIdx) || fromIdx === toIdx) return;
+                  const next = [...config.roles];
+                  const [moved] = next.splice(fromIdx, 1);
+                  next.splice(toIdx, 0, moved);
+                  config.roles = next;
+                },
+                onEnd: () => {
+                  draggedIdx = null;
+                  dragOverIdx = null;
+                },
+              });
+            }}
+          >⋮⋮</span>
           <button
             type="button"
             class="role-toggle-btn"

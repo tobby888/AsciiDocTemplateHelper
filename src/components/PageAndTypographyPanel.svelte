@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { startPointerDrag } from '../lib/pointerDrag';
   import { THEME_PRESETS } from '../lib/presets';
   import type { ThemeConfig, ThemePreset, TitleBlockId } from '../lib/types';
 
@@ -23,33 +24,29 @@
   let draggedIdx = $state<number | null>(null);
   let dragOverIdx = $state<number | null>(null);
 
-  function onDragStart(idx: number) {
+  function handleBlockPointerDown(e: PointerEvent, idx: number, blockId: TitleBlockId) {
     draggedIdx = idx;
-  }
-
-  function onDragOver(e: DragEvent, idx: number) {
-    e.preventDefault();
-    dragOverIdx = idx;
-  }
-
-  function onDrop(e: DragEvent, idx: number) {
-    e.preventDefault();
-    if (draggedIdx === null || draggedIdx === idx) {
-      draggedIdx = null;
-      dragOverIdx = null;
-      return;
-    }
-    const next = [...config.titlePage.blockOrder];
-    const [moved] = next.splice(draggedIdx, 1);
-    next.splice(idx, 0, moved);
-    config.titlePage.blockOrder = next;
-    draggedIdx = null;
-    dragOverIdx = null;
-  }
-
-  function onDragEnd() {
-    draggedIdx = null;
-    dragOverIdx = null;
+    startPointerDrag({
+      event: e,
+      label: `⋮⋮ ${TITLE_BLOCK_META[blockId].label}`,
+      payload: idx,
+      targetAttr: 'data-tp-drop-idx',
+      onHoverChange: (val) => {
+        dragOverIdx = val !== null ? Number(val) : null;
+      },
+      onDrop: (val, fromIdx) => {
+        const toIdx = Number(val);
+        if (Number.isNaN(toIdx) || fromIdx === toIdx) return;
+        const next = [...config.titlePage.blockOrder];
+        const [moved] = next.splice(fromIdx, 1);
+        next.splice(toIdx, 0, moved);
+        config.titlePage.blockOrder = next;
+      },
+      onEnd: () => {
+        draggedIdx = null;
+        dragOverIdx = null;
+      },
+    });
   }
 </script>
 
@@ -415,15 +412,13 @@
         {#each config.titlePage.blockOrder as blockId, idx (blockId)}
           <div
             class="drag-row"
-            class:drag-over={dragOverIdx === idx}
-            draggable="true"
+            class:dragging-source={draggedIdx === idx}
+            class:drag-over={dragOverIdx === idx && draggedIdx !== idx}
+            data-tp-drop-idx={idx}
             role="listitem"
-            ondragstart={() => onDragStart(idx)}
-            ondragover={(e) => onDragOver(e, idx)}
-            ondrop={(e) => onDrop(e, idx)}
-            ondragend={onDragEnd}
+            onpointerdown={(e) => handleBlockPointerDown(e, idx, blockId)}
           >
-            <span class="drag-handle">⋮⋮</span>
+            <span class="drag-handle" title="按住上下拖拽排序">⋮⋮</span>
             <span class="tp-icon">{TITLE_BLOCK_META[blockId].icon}</span>
             <span class="tp-label">{TITLE_BLOCK_META[blockId].label}</span>
           </div>

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { startPointerDrag } from '../lib/pointerDrag';
   import type { RunningSlots, ThemeConfig } from '../lib/types';
 
   interface Props {
@@ -18,50 +19,27 @@
     { label: '修订日期', token: '{revdate}' },
   ];
 
-  let customTokenText = $state('');
-  let dragTokenPayload = $state<{
+  interface DragTokenPayload {
     token: string;
     sourceSection?: 'header' | 'footer';
     sourceSlot?: keyof RunningSlots;
     sourceIndex?: number;
-  } | null>(null);
+  }
+
+  let customTokenText = $state('');
   let activeDropZone = $state<string | null>(null);
 
-  function startPaletteDrag(e: DragEvent, token: string) {
-    dragTokenPayload = { token };
-    e.dataTransfer?.setData('text/plain', token);
-  }
+  function applySlotDrop(zoneId: string, payload: DragTokenPayload) {
+    const [targetSection, targetSlot] = zoneId.split('-') as ['header' | 'footer', keyof RunningSlots];
+    if (!targetSection || !targetSlot || !payload.token.trim()) return;
 
-  function startSlotChipDrag(
-    e: DragEvent,
-    section: 'header' | 'footer',
-    slot: keyof RunningSlots,
-    idx: number,
-    token: string
-  ) {
-    dragTokenPayload = { token, sourceSection: section, sourceSlot: slot, sourceIndex: idx };
-    e.dataTransfer?.setData('text/plain', token);
-  }
-
-  function handleSlotDragOver(e: DragEvent, zoneKey: string) {
-    e.preventDefault();
-    activeDropZone = zoneKey;
-  }
-
-  function handleSlotDrop(e: DragEvent, targetSection: 'header' | 'footer', targetSlot: keyof RunningSlots) {
-    e.preventDefault();
-    activeDropZone = null;
-    const payload = dragTokenPayload;
-    const token = payload?.token || e.dataTransfer?.getData('text/plain') || '';
-    dragTokenPayload = null;
-    if (!token.trim()) return;
-
-    // Remove from previous slot if moved across slots
     if (
-      payload?.sourceSection &&
-      payload?.sourceSlot !== undefined &&
-      payload?.sourceIndex !== undefined
+      payload.sourceSection &&
+      payload.sourceSlot !== undefined &&
+      payload.sourceIndex !== undefined
     ) {
+      // Dropping onto the same slot does nothing
+      if (payload.sourceSection === targetSection && payload.sourceSlot === targetSlot) return;
       const srcSlots = config[payload.sourceSection].slots;
       srcSlots[payload.sourceSlot] = srcSlots[payload.sourceSlot].filter(
         (_, i) => i !== payload.sourceIndex
@@ -69,7 +47,36 @@
     }
 
     const dstSlots = config[targetSection].slots;
-    dstSlots[targetSlot] = [...dstSlots[targetSlot], token];
+    dstSlots[targetSlot] = [...dstSlots[targetSlot], payload.token];
+  }
+
+  function startPalettePointerDrag(e: PointerEvent, label: string, token: string) {
+    startPointerDrag<DragTokenPayload>({
+      event: e,
+      label: `🧲 ${label}`,
+      payload: { token },
+      targetAttr: 'data-hf-drop-zone',
+      onHoverChange: (zone) => (activeDropZone = zone),
+      onDrop: (zone, payload) => applySlotDrop(zone, payload),
+    });
+  }
+
+  function startSlotChipPointerDrag(
+    e: PointerEvent,
+    section: 'header' | 'footer',
+    slot: keyof RunningSlots,
+    idx: number,
+    token: string
+  ) {
+    if ((e.target as HTMLElement)?.closest('button')) return;
+    startPointerDrag<DragTokenPayload>({
+      event: e,
+      label: `🧲 ${token}`,
+      payload: { token, sourceSection: section, sourceSlot: slot, sourceIndex: idx },
+      targetAttr: 'data-hf-drop-zone',
+      onHoverChange: (zone) => (activeDropZone = zone),
+      onDrop: (zone, payload) => applySlotDrop(zone, payload),
+    });
   }
 
   function removeSlotChip(section: 'header' | 'footer', slot: keyof RunningSlots, idx: number) {
@@ -178,15 +185,14 @@
     </p>
 
     <div class="palette-box">
-      <div class="palette-title">可拖拽内容令牌（拖入下方任意插槽）</div>
+      <div class="palette-title">可拖拽内容令牌（按住芯片拖入下方任意插槽）</div>
       <div class="token-chips">
         {#each TOKEN_PALETTE as item (item.token)}
           <div
             class="token-chip"
-            draggable="true"
             role="button"
             tabindex="0"
-            ondragstart={(e) => startPaletteDrag(e, item.token)}
+            onpointerdown={(e) => startPalettePointerDrag(e, item.label, item.token)}
           >
             <span class="chip-grip">⋮⋮</span>
             <span>{item.label}</span>
@@ -203,11 +209,10 @@
         {#if customTokenText.trim()}
           <div
             class="token-chip token-chip-custom"
-            draggable="true"
             role="button"
             tabindex="0"
-            ondragstart={(e) => startPaletteDrag(e, customTokenText.trim())}
-            title="拖拽此自定义标签到任意插槽"
+            onpointerdown={(e) => startPalettePointerDrag(e, customTokenText.trim(), customTokenText.trim())}
+            title="按住拖拽此自定义标签到任意插槽"
           >
             ⋮⋮ 拖我: {customTokenText.trim()}
           </div>
@@ -263,11 +268,9 @@
             <div
               class="drop-slot"
               class:drop-active={activeDropZone === zoneId}
+              data-hf-drop-zone={zoneId}
               role="region"
               aria-label={`页眉${slotKey}插槽`}
-              ondragover={(e) => handleSlotDragOver(e, zoneId)}
-              ondragleave={() => (activeDropZone = null)}
-              ondrop={(e) => handleSlotDrop(e, 'header', slotKey)}
             >
               <div class="drop-slot-label">
                 {slotKey === 'left' ? '左栏 Left' : slotKey === 'center' ? '中栏 Center' : '右栏 Right'}
@@ -279,10 +282,9 @@
                   {#each config.header.slots[slotKey] as tok, i}
                     <span
                       class="placed-chip"
-                      draggable="true"
                       role="button"
                       tabindex="0"
-                      ondragstart={(e) => startSlotChipDrag(e, 'header', slotKey, i, tok)}
+                      onpointerdown={(e) => startSlotChipPointerDrag(e, 'header', slotKey, i, tok)}
                     >
                       <span class="placed-text">{tok}</span>
                       <button
@@ -336,11 +338,9 @@
             <div
               class="drop-slot"
               class:drop-active={activeDropZone === zoneId}
+              data-hf-drop-zone={zoneId}
               role="region"
               aria-label={`页脚${slotKey}插槽`}
-              ondragover={(e) => handleSlotDragOver(e, zoneId)}
-              ondragleave={() => (activeDropZone = null)}
-              ondrop={(e) => handleSlotDrop(e, 'footer', slotKey)}
             >
               <div class="drop-slot-label">
                 {slotKey === 'left' ? '左栏 Left' : slotKey === 'center' ? '中栏 Center' : '右栏 Right'}
@@ -352,10 +352,9 @@
                   {#each config.footer.slots[slotKey] as tok, i}
                     <span
                       class="placed-chip"
-                      draggable="true"
                       role="button"
                       tabindex="0"
-                      ondragstart={(e) => startSlotChipDrag(e, 'footer', slotKey, i, tok)}
+                      onpointerdown={(e) => startSlotChipPointerDrag(e, 'footer', slotKey, i, tok)}
                     >
                       <span class="placed-text">{tok}</span>
                       <button
@@ -628,6 +627,7 @@
     font-weight: 600;
     cursor: grab;
     user-select: none;
+    touch-action: none;
     box-shadow: 0 1px 2px rgba(37, 99, 235, 0.08);
     transition: transform 0.12s ease, box-shadow 0.12s ease;
   }
@@ -743,6 +743,8 @@
     font-family: var(--font-mono);
     max-width: 100%;
     cursor: grab;
+    user-select: none;
+    touch-action: none;
   }
 
   .placed-text {

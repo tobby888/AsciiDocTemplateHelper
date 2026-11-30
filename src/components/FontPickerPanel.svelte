@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { startPointerDrag } from '../lib/pointerDrag';
   import type { FontScanResult, SystemFontFamily, ThemeConfig } from '../lib/types';
 
   interface Props {
@@ -64,33 +65,30 @@
     config.fonts.fallbackFamilies = config.fonts.fallbackFamilies.filter((_, i) => i !== idx);
   }
 
-  function handleFbDragStart(idx: number) {
+  function handleFbPointerDown(e: PointerEvent, idx: number, fb: string) {
+    if ((e.target as HTMLElement)?.closest('button')) return;
     draggedFbIndex = idx;
-  }
-
-  function handleFbDragOver(e: DragEvent, idx: number) {
-    e.preventDefault();
-    dragOverFbIndex = idx;
-  }
-
-  function handleFbDrop(e: DragEvent, idx: number) {
-    e.preventDefault();
-    if (draggedFbIndex === null || draggedFbIndex === idx) {
-      draggedFbIndex = null;
-      dragOverFbIndex = null;
-      return;
-    }
-    const next = [...config.fonts.fallbackFamilies];
-    const [moved] = next.splice(draggedFbIndex, 1);
-    next.splice(idx, 0, moved);
-    config.fonts.fallbackFamilies = next;
-    draggedFbIndex = null;
-    dragOverFbIndex = null;
-  }
-
-  function handleFbDragEnd() {
-    draggedFbIndex = null;
-    dragOverFbIndex = null;
+    startPointerDrag({
+      event: e,
+      label: `⋮⋮ ${fb}`,
+      payload: idx,
+      targetAttr: 'data-fb-drop-idx',
+      onHoverChange: (val) => {
+        dragOverFbIndex = val !== null ? Number(val) : null;
+      },
+      onDrop: (val, fromIdx) => {
+        const toIdx = Number(val);
+        if (Number.isNaN(toIdx) || fromIdx === toIdx) return;
+        const next = [...config.fonts.fallbackFamilies];
+        const [moved] = next.splice(fromIdx, 1);
+        next.splice(toIdx, 0, moved);
+        config.fonts.fallbackFamilies = next;
+      },
+      onEnd: () => {
+        draggedFbIndex = null;
+        dragOverFbIndex = null;
+      },
+    });
   }
 </script>
 
@@ -257,18 +255,16 @@
     {#each config.fonts.fallbackFamilies as fb, idx (fb)}
       <div
         class="drag-row"
-        class:drag-over={dragOverFbIndex === idx}
-        draggable="true"
+        class:dragging-source={draggedFbIndex === idx}
+        class:drag-over={dragOverFbIndex === idx && draggedFbIndex !== idx}
+        data-fb-drop-idx={idx}
         role="listitem"
-        ondragstart={() => handleFbDragStart(idx)}
-        ondragover={(e) => handleFbDragOver(e, idx)}
-        ondrop={(e) => handleFbDrop(e, idx)}
-        ondragend={handleFbDragEnd}
+        onpointerdown={(e) => handleFbPointerDown(e, idx, fb)}
       >
-        <span class="drag-handle" title="拖拽排序">⋮⋮</span>
+        <span class="drag-handle" title="按住拖拽排序">⋮⋮</span>
         <span class="fb-rank">#{idx + 1}</span>
         <span class="fb-name" style:font-family={getCssForFamily(fb)}>{fb}</span>
-        <button class="btn btn-xs btn-danger" onclick={() => removeFallbackFont(idx)}>移除</button>
+        <button type="button" class="btn btn-xs btn-danger" onclick={() => removeFallbackFont(idx)}>移除</button>
       </div>
     {/each}
   </div>
