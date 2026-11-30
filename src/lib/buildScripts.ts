@@ -100,8 +100,13 @@ export function generatePowerShellScript(config: ThemeConfig, fontsDir: string):
   const docFile = config.meta.docFilename || 'sample.adoc';
   const outDir = config.meta.outputDir || 'build';
   const scriptsAttr = config.document.scripts === 'cjk' ? 'cjk' : 'latin';
+  const escapedFontsDir = fontsDir
+    .replace(/`/g, '``')
+    .replace(/"/g, '`"')
+    .replace(/\$/g, '`$');
 
-  return `<#
+  // Prefix UTF-8 BOM (\uFEFF) so Windows PowerShell 5.1 never misreads Chinese strings as GBK
+  return `\uFEFF<#
 .SYNOPSIS
     AsciiDoc 双路径文档构建脚本（Windows PowerShell）
     由 AsciiDoc Theme Studio 自动生成
@@ -128,7 +133,7 @@ param(
 
     [string]$InputFile = "${docFile}",
     [string]$ThemeFile = "${themeFile}",
-    [string]$FontsDir = "${fontsDir.replace(/`/g, '``').replace(/\$/g, '`$')}",
+    [string]$FontsDir = "${escapedFontsDir}",
     [string]$OutputDir = "${outDir}",
     [string]$LatexPreamble = "latex-preamble.tex",
 
@@ -170,6 +175,14 @@ function Ensure-OutputDir {
     }
 }
 
+function Resolve-EffectiveFontsDir {
+    $localFonts = Join-Path $PSScriptRoot "fonts"
+    if (Test-Path $localFonts) {
+        return "$localFonts;$FontsDir"
+    }
+    return $FontsDir
+}
+
 function Invoke-Check {
     Write-Step "检查 AsciiDoc / PDF / LaTeX 构建工具链"
     $tools = @(
@@ -194,11 +207,12 @@ function Invoke-DirectPdf {
     if (-not (Test-Path $InputFile)) { throw "找不到输入文档: $InputFile" }
     Ensure-OutputDir
 
+    $effectiveFontsDir = Resolve-EffectiveFontsDir
     Write-Step "路径 1：使用 asciidoctor-pdf 直接输出 PDF -> $DirectPdfOut"
     $argsList = @(
         "-a", "scripts=${scriptsAttr}",
         "-a", "pdf-theme=$ThemeFile",
-        "-a", "pdf-fontsdir=$FontsDir",
+        "-a", "pdf-fontsdir=$effectiveFontsDir",
         "-o", $DirectPdfOut,
         $InputFile
     )
@@ -295,10 +309,10 @@ export function generateMakefile(config: ThemeConfig, fontsDir: string): string 
   const docFile = config.meta.docFilename || 'sample.adoc';
   const outDir = config.meta.outputDir || 'build';
   const scriptsAttr = config.document.scripts === 'cjk' ? 'cjk' : 'latin';
-  // Provide clean Linux/macOS default font search paths in Makefile
+  // Provide clean Linux/macOS default font search paths in Makefile (with local ./fonts first)
   const unixFontsDir = fontsDir.includes(':\\')
-    ? '/usr/share/fonts;/usr/local/share/fonts;$(HOME)/.local/share/fonts;GEM_FONTS_DIR'
-    : fontsDir;
+    ? './fonts;/usr/share/fonts;/usr/local/share/fonts;$(HOME)/.local/share/fonts;GEM_FONTS_DIR'
+    : `./fonts;${fontsDir}`;
 
   return `# ==============================================================================
 # AsciiDoc 双路径构建 Makefile（适配 Linux / macOS / WSL）
