@@ -24,7 +24,17 @@
   let draggedIdx = $state<number | null>(null);
   let dragOverIdx = $state<number | null>(null);
 
+  function moveBlock(fromIdx: number, delta: number) {
+    const toIdx = fromIdx + delta;
+    if (toIdx < 0 || toIdx >= config.titlePage.blockOrder.length) return;
+    const next = [...config.titlePage.blockOrder];
+    const [moved] = next.splice(fromIdx, 1);
+    next.splice(toIdx, 0, moved);
+    config.titlePage.blockOrder = next;
+  }
+
   function handleBlockPointerDown(e: PointerEvent, idx: number, blockId: TitleBlockId) {
+    if ((e.target as HTMLElement)?.closest('button')) return;
     draggedIdx = idx;
     startPointerDrag({
       event: e,
@@ -419,8 +429,29 @@
             onpointerdown={(e) => handleBlockPointerDown(e, idx, blockId)}
           >
             <span class="drag-handle" title="按住上下拖拽排序">⋮⋮</span>
+            <span class="tp-rank">#{idx + 1}</span>
             <span class="tp-icon">{TITLE_BLOCK_META[blockId].icon}</span>
             <span class="tp-label">{TITLE_BLOCK_META[blockId].label}</span>
+            <div class="tp-move-btns">
+              <button
+                type="button"
+                class="btn btn-xs"
+                disabled={idx === 0}
+                onclick={() => moveBlock(idx, -1)}
+                title="上移"
+              >
+                ↑
+              </button>
+              <button
+                type="button"
+                class="btn btn-xs"
+                disabled={idx === config.titlePage.blockOrder.length - 1}
+                onclick={() => moveBlock(idx, 1)}
+                title="下移"
+              >
+                ↓
+              </button>
+            </div>
           </div>
         {/each}
       </div>
@@ -511,6 +542,14 @@
     margin: 10px 0;
   }
 
+  .tp-rank {
+    font-family: var(--font-mono);
+    font-size: 10.5px;
+    font-weight: 700;
+    color: var(--accent);
+    width: 20px;
+  }
+
   .tp-icon {
     width: 20px;
     text-align: center;
@@ -518,8 +557,14 @@
   }
 
   .tp-label {
+    flex: 1;
     font-size: 12.5px;
     font-weight: 600;
     color: var(--text-primary);
+  }
+
+  .tp-move-btns {
+    display: flex;
+    gap: 3px;
   }
 </style>

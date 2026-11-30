@@ -15,6 +15,8 @@ export interface PointerDragOptions<T> {
  */
 export function startPointerDrag<T>(opts: PointerDragOptions<T>): void {
   if (opts.event.button !== 0) return;
+  // Prevent native text selection / WebView2 gesture cancellation during drag
+  opts.event.preventDefault();
 
   const startX = opts.event.clientX;
   const startY = opts.event.clientY;
