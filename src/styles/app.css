@@ -575,6 +575,8 @@ input[type='range'] {
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
   cursor: grab;
+  user-select: none;
+  touch-action: none;
   transition: all 0.15s ease;
 }
 
@@ -582,18 +584,48 @@ input[type='range'] {
   cursor: grabbing;
 }
 
+.drag-row.dragging-source {
+  opacity: 0.45;
+  border-style: dashed;
+}
+
 .drag-row.drag-over {
   border-color: var(--accent);
   background: var(--accent-soft);
-  box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.15);
+  box-shadow: 0 -2px 0 0 var(--accent), 0 0 0 2px rgba(37, 99, 235, 0.15);
 }
 
 .drag-handle {
-  color: #94a3b8;
+  color: #64748b;
   font-size: 14px;
   user-select: none;
+  touch-action: none;
   cursor: grab;
+  padding: 2px 4px;
+  border-radius: 4px;
   letter-spacing: -1px;
+}
+
+.drag-handle:hover {
+  background: rgba(37, 99, 235, 0.1);
+  color: var(--accent);
+}
+
+.pointer-drag-ghost {
+  position: fixed;
+  pointer-events: none;
+  z-index: 99999;
+  background: #1e40af;
+  color: #ffffff;
+  font-family: var(--font-ui);
+  font-size: 12px;
+  font-weight: 700;
+  padding: 6px 12px;
+  border-radius: 999px;
+  box-shadow: 0 10px 24px rgba(15, 23, 42, 0.28);
+  border: 1px solid rgba(255, 255, 255, 0.25);
+  white-space: nowrap;
+  transform: translate3d(0, 0, 0);
 }
 
 /* Toast Notification */
