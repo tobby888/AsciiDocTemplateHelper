@@ -21,7 +21,7 @@
     scanSystemFonts,
   } from './lib/tauriBridge';
   import type { FontScanResult, SampleStyle, ThemeConfig, ThemePreset } from './lib/types';
-  import { computeFontsDir, generateThemeYaml } from './lib/yamlGenerator';
+  import { collectTtcExtractions, computeFontsDir, generateThemeYaml } from './lib/yamlGenerator';
 
   type NavSection = 'page' | 'fonts' | 'headings' | 'blocks' | 'roles';
 
@@ -94,6 +94,7 @@
   const systemFonts = $derived(scanResult?.fonts ?? []);
   const sampleDoc = $derived(generateSampleDocument(sampleStyle, sampleSeed));
   const computedFontsDir = $derived(computeFontsDir(config, systemFonts));
+  const ttcExtractions = $derived(collectTtcExtractions(config, systemFonts));
   const yamlText = $derived(generateThemeYaml(config, systemFonts));
   const adocText = $derived(generateSampleAdoc(config, sampleDoc, computedFontsDir));
   const ps1Text = $derived(generatePowerShellScript(config, computedFontsDir));
@@ -336,6 +337,7 @@
         sampleAdoc={adocText}
         latexSource={previewLatexText}
         {computedFontsDir}
+        {ttcExtractions}
         onStyleChange={(s) => (sampleStyle = s)}
         onRandomize={() => {
           sampleSeed += 1;

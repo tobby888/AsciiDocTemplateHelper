@@ -1,4 +1,10 @@
-import type { FontVariant, RunningSlots, SystemFontFamily, ThemeConfig } from './types';
+import type {
+  FontVariant,
+  RunningSlots,
+  SystemFontFamily,
+  ThemeConfig,
+  TtcExtractionItem,
+} from './types';
 
 function hex(color: string): string {
   const cleaned = color.trim().replace(/^#/, '');
@@ -10,13 +16,45 @@ function quoteYaml(val: string): string {
   return `"${escaped}"`;
 }
 
+export function ttcExtractedFileName(variant: FontVariant): string {
+  const stem = variant.fileName.replace(/\.[^.]+$/, '');
+  return `${stem}-face${variant.faceIndex}.ttf`;
+}
+
 function formatVariantSpec(variant: FontVariant | null, fallback: FontVariant | null): string {
   const chosen = variant ?? fallback;
   if (!chosen) return 'GEM_FONTS_DIR/notoserif-regular-subset.ttf';
   if (chosen.isCollection) {
-    return `{ path: ${quoteYaml(chosen.fileName)}, index: ${chosen.faceIndex} }`;
+    // Asciidoctor PDF (Prawn/TTFunk) requires standalone .ttf/.otf strings;
+    // our preview compiler automatically unpacks .ttc collections into extracted-fonts/
+    return quoteYaml(ttcExtractedFileName(chosen));
   }
   return quoteYaml(chosen.fileName);
+}
+
+export function collectTtcExtractions(
+  config: ThemeConfig,
+  systemFonts: SystemFontFamily[]
+): TtcExtractionItem[] {
+  const seen = new Set<string>();
+  const items: TtcExtractionItem[] = [];
+  for (const famName of collectUsedFamilies(config)) {
+    const info = findFont(systemFonts, famName);
+    if (!info) continue;
+    const variants = [info.normal, info.bold, info.italic, info.boldItalic];
+    for (const v of variants) {
+      if (!v || !v.isCollection) continue;
+      const outName = ttcExtractedFileName(v);
+      if (seen.has(outName)) continue;
+      seen.add(outName);
+      items.push({
+        sourcePath: v.fullPath,
+        faceIndex: v.faceIndex,
+        outputFileName: outName,
+      });
+    }
+  }
+  return items;
 }
 
 function findFont(fonts: SystemFontFamily[], familyName: string): SystemFontFamily | undefined {

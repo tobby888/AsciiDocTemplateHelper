@@ -247,6 +247,12 @@ export interface PreviewEnginesInfo {
   recommendedEngine: string;
 }
 
+export interface TtcExtractionItem {
+  sourcePath: string;
+  faceIndex: number;
+  outputFileName: string;
+}
+
 export interface CompilePreviewRequest {
   engine: PreviewEngineChoice;
   themeName: string;
@@ -256,6 +262,7 @@ export interface CompilePreviewRequest {
   fontsDir: string;
   scripts: string;
   twoPass: boolean;
+  ttcExtractions: TtcExtractionItem[];
 }
 
 export interface CompilePreviewResult {

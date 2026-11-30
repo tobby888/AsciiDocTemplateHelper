@@ -14,6 +14,7 @@
     PreviewEnginesInfo,
     SampleStyle,
     ThemeConfig,
+    TtcExtractionItem,
   } from '../lib/types';
 
   pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
@@ -25,6 +26,7 @@
     sampleAdoc: string;
     latexSource: string;
     computedFontsDir: string;
+    ttcExtractions: TtcExtractionItem[];
     onStyleChange: (style: SampleStyle) => void;
     onRandomize: () => void;
     onNotify: (msg: string) => void;
@@ -37,6 +39,7 @@
     sampleAdoc,
     latexSource,
     computedFontsDir,
+    ttcExtractions,
     onStyleChange,
     onRandomize,
     onNotify,
@@ -154,6 +157,7 @@
         fontsDir: computedFontsDir,
         scripts: config.document.scripts,
         twoPass: config.document.toc || config.footer.enabled,
+        ttcExtractions,
       });
 
       if (seq !== compileSeq) return;
