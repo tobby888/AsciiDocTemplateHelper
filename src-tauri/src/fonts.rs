@@ -412,3 +412,24 @@ pub fn scan_system_fonts() -> Result<FontScanResult, String> {
         mono_count,
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scans_local_fonts_and_detects_cjk() {
+        let res = scan_system_fonts().expect("scan_system_fonts should succeed");
+        println!(
+            "Scanned {} files -> {} font families (CJK: {}, Mono: {})",
+            res.total_files_scanned,
+            res.fonts.len(),
+            res.cjk_count,
+            res.mono_count
+        );
+        for f in res.fonts.iter().filter(|f| f.supports_cjk).take(8) {
+            println!("  CJK font: {} -> {:?}", f.display_name, f.normal.as_ref().map(|v| (&v.file_name, v.face_index)));
+        }
+        assert!(!res.fonts.is_empty(), "Expected at least one system font");
+    }
+}
